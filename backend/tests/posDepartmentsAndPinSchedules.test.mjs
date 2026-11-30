@@ -231,12 +231,19 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
             const s = schedules.find(x => x.id === this.args[0]);
             return s ? { ...s } : null;
           }
-          if (n.startsWith('SELECT new_pin, effective_at FROM room_pin_schedules')) {
+          if (n.startsWith('SELECT new_pin, effective_at FROM room_pin_schedules') || n.startsWith('SELECT id, new_pin, effective_at, status')) {
             const [roomId, pinType, startIso] = this.args;
             const matches = schedules
-              .filter(s => s.room_id === roomId && s.pin_type === pinType && s.status === 'pending' && s.effective_at <= startIso)
+              .filter(s => s.room_id === roomId && s.pin_type === pinType && ['pending', 'failed'].includes(s.status) && s.effective_at <= startIso)
               .sort((a, b) => b.effective_at.localeCompare(a.effective_at) || b.id - a.id);
-            return matches[0] ? { new_pin: matches[0].new_pin, effective_at: matches[0].effective_at } : null;
+            return matches[0] ? { ...matches[0] } : null;
+          }
+          if (n.startsWith('SELECT id, effective_at, status')) {
+            const [roomId, pinType, startIso] = this.args;
+            const matches = schedules
+              .filter(s => s.room_id === roomId && s.pin_type === pinType && s.status === 'applied' && s.effective_at <= startIso)
+              .sort((a, b) => b.effective_at.localeCompare(a.effective_at) || b.id - a.id);
+            return matches[0] ? { ...matches[0] } : null;
           }
           if (n.startsWith('SELECT status, confirmed_group_id, confirmed_group_name FROM staff_line_notification_group')) {
             return staffGroup ? { ...staffGroup } : null;

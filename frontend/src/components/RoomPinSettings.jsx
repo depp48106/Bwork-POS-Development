@@ -154,7 +154,12 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
   const runImpactCheck = async (effectiveAt, rows) => {
     const validItems = (rows || [])
       .filter((r) => r.room_id)
-      .map((r) => ({ room_id: Number(r.room_id), pin_type: r.pin_type || 'general' }));
+      .map((r) => ({
+        room_id: Number(r.room_id),
+        pin_type: r.pin_type || 'general',
+        new_pin: (r.new_pin || '').trim() || undefined,
+        schedule_id: editingScheduleId || undefined
+      }));
     if (!isAdminUser || !effectiveAt || validItems.length === 0) {
       setImpactWarning(null);
       return null;
@@ -299,8 +304,24 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
 
     const impact = await runImpactCheck(schedEffectiveAt, schedRows);
     if (impact && impact.hasWarnings && sysConfirm) {
+      const roomBlocks = Array.isArray(impact.byRoom) && impact.byRoom.some((r) => r.hasWarnings)
+        ? impact.byRoom
+            .filter((r) => r.hasWarnings)
+            .map((r) => {
+              const typeLabel = r.pin_type === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป';
+              const totalCount =
+                (r.spanningBookings?.length || 0) +
+                (r.confirmedSentBookings?.length || 0) +
+                (r.savedPinNoDeliveryBookings?.length || 0) +
+                (r.confirmedNotSentBookings?.length || 0) +
+                (r.unknownStatusBookings?.length || 0);
+              const lines = (r.warningMessages || []).map((m) => `  • ${m}`).join('\n');
+              return `${r.room_name} (${typeLabel}) — กระทบ ${totalCount} รายการ\n${lines}`;
+            })
+            .join('\n\n')
+        : impact.warningMessages.map((m) => `• ${m}`).join('\n');
       const ok = await sysConfirm(
-        `คำเตือนผลกระทบต่อรายการจอง:\n\n• ${impact.warningMessages.join('\n• ')}\n\nต้องการบันทึกกำหนดการเปลี่ยนรหัสนี้ต่อหรือไม่?`
+        `คำเตือนผลกระทบก่อนบันทึกกำหนดการเปลี่ยนรหัส:\n\n${roomBlocks}\n\nต้องการบันทึกกำหนดการเปลี่ยนรหัสนี้ต่อหรือไม่?`
       );
       if (!ok) return;
     }
@@ -813,16 +834,24 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
                 <AlertTriangle size={16} /> คำเตือนผลกระทบก่อนบันทึกกำหนดการ (แยกตามห้อง)
               </div>
               {Array.isArray(impactWarning.byRoom) && impactWarning.byRoom.some((r) => r.hasWarnings)
-                ? impactWarning.byRoom.filter((r) => r.hasWarnings).map((roomWarn, idx) => (
-                    <div key={`${roomWarn.room_id}-${roomWarn.pin_type}-${idx}`} style={{ paddingLeft: '8px', borderLeft: '3px solid rgba(245, 158, 11, 0.65)' }}>
-                      <div style={{ fontWeight: 700 }}>
-                        {roomWarn.room_name} ({roomWarn.pin_type === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป'})
+                ? impactWarning.byRoom.filter((r) => r.hasWarnings).map((roomWarn, idx) => {
+                    const totalAffected =
+                      (roomWarn.spanningBookings?.length || 0) +
+                      (roomWarn.confirmedSentBookings?.length || 0) +
+                      (roomWarn.savedPinNoDeliveryBookings?.length || 0) +
+                      (roomWarn.confirmedNotSentBookings?.length || 0) +
+                      (roomWarn.unknownStatusBookings?.length || 0);
+                    return (
+                      <div key={`${roomWarn.room_id}-${roomWarn.pin_type}-${idx}`} style={{ paddingLeft: '8px', borderLeft: '3px solid rgba(245, 158, 11, 0.65)' }}>
+                        <div style={{ fontWeight: 700 }}>
+                          {roomWarn.room_name} · ประเภทรหัส: {roomWarn.pin_type === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป'} · จำนวน {totalAffected} รายการ
+                        </div>
+                        {roomWarn.warningMessages.map((msg, mIdx) => (
+                          <div key={mIdx}>• {msg}</div>
+                        ))}
                       </div>
-                      {roomWarn.warningMessages.map((msg, mIdx) => (
-                        <div key={mIdx}>• {msg}</div>
-                      ))}
-                    </div>
-                  ))
+                    );
+                  })
                 : impactWarning.warningMessages.map((msg, idx) => (
                     <div key={idx}>• {msg}</div>
                   ))}

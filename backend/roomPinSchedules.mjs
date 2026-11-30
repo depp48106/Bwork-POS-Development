@@ -32,6 +32,20 @@ export function normalizePinType(raw) {
   return v === 'builtland' ? 'builtland' : 'general';
 }
 
+/**
+ * Computes a non-reversible version fingerprint for a room PIN without storing plaintext PIN.
+ * Changes whenever the PIN digits change even if schedule_id and effective_at stay identical.
+ */
+export async function computePinVersionHash(roomId, pinType, pinCode) {
+  const cleanPin = String(pinCode || '').trim();
+  if (!roomId || !cleanPin) return null;
+  const input = `bwork-pin-v1:${Number(roomId)}:${normalizePinType(pinType)}:${cleanPin}`;
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+  return `pv1_${hex.slice(0, 16)}`;
+}
+
 export function maskRoomPinScheduleRow(row) {
   if (!row) return null;
   return {
@@ -70,39 +84,261 @@ export async function ensureRoomPinScheduleTable(db) {
 }
 
 /**
- * Selects the PIN that will be effective at a booking's start_time.
- * If a pending schedule for (room.id, pinType) has effective_at <= bookingStartIso,
- * picks the latest such scheduled PIN; otherwise falls back to the room's current PIN.
+ * Resolves the effective PIN for a booking room item at its start_time,
+ * returning full metadata including schedule ID, source, and overdue-unapplied detection.
  */
-export async function resolveEffectiveRoomPinForBooking(db, room, bookingStartTime, isBuiltland = false) {
-  if (!room || !room.id) return null;
+export async function resolveEffectiveRoomPinDetailForBooking(
+  db,
+  room,
+  bookingStartTime,
+  isBuiltland = false,
+  { nowMs = Date.now() } = {}
+) {
   const pinType = isBuiltland ? 'builtland' : 'general';
-  const currentPin = isBuiltland
+  if (!room || !room.id) {
+    return {
+      pin_code: null,
+      pin_type: pinType,
+      pin_source: 'none',
+      schedule_id: null,
+      schedule_status: null,
+      schedule_effective_at: null,
+      overdue_unapplied: false,
+      warning: null
+    };
+  }
+
+  const currentPinRaw = isBuiltland
     ? (room.builtland_pin_code || room.pin_code || null)
     : (room.pin_code || null);
+  const currentPin = currentPinRaw && String(currentPinRaw).trim() ? String(currentPinRaw).trim() : null;
 
   const startIso = normalizeBangkokEffectiveAt(String(bookingStartTime || '').slice(0, 19));
-  if (!startIso) return currentPin;
+  if (!startIso) {
+    return {
+      pin_code: currentPin,
+      pin_type: pinType,
+      pin_source: currentPin ? 'room_current' : 'none',
+      schedule_id: null,
+      schedule_status: null,
+      schedule_effective_at: null,
+      overdue_unapplied: false,
+      warning: null
+    };
+  }
+
+  const nowIso = getBangkokNowLocalIso(nowMs);
 
   try {
     await ensureRoomPinScheduleTable(db);
+    // Check latest pending or failed schedule effective at or before booking start_time
     const sched = await db.prepare(`
-      SELECT new_pin, effective_at
+      SELECT id, new_pin, effective_at, status, updated_at
       FROM room_pin_schedules
       WHERE room_id = ?
         AND pin_type = ?
-        AND status = 'pending'
+        AND status IN ('pending', 'failed')
         AND effective_at <= ?
       ORDER BY effective_at DESC, id DESC
       LIMIT 1
     `).bind(room.id, pinType, startIso).first();
 
     if (sched && sched.new_pin && String(sched.new_pin).trim()) {
-      return String(sched.new_pin).trim();
+      const isOverdueUnapplied = sched.effective_at <= nowIso;
+      if (isOverdueUnapplied) {
+        // CRITICAL: Do NOT return or expose unconfirmed PIN when schedule is past effective_at
+        // and still pending/failed — physical lock state cannot be verified.
+        return {
+          pin_code: null,
+          pin_version: null,
+          pin_type: pinType,
+          pin_source: 'scheduled_overdue_unapplied',
+          schedule_id: sched.id || null,
+          schedule_status: sched.status || 'pending',
+          schedule_effective_at: sched.effective_at || null,
+          schedule_updated_at: sched.updated_at || null,
+          overdue_unapplied: true,
+          warning: `ห้อง ${room.name || `#${room.id}`}: กำหนดการเปลี่ยนรหัสเลยเวลามีผลแล้ว (${sched.effective_at}) แต่ระบบยังดำเนินการไม่สำเร็จ ไม่สามารถยืนยันรหัสที่ตัวล็อกประตูจริงได้ กรุณาให้เจ้าหน้าที่ตรวจสอบตัวล็อกก่อนส่ง`
+        };
+      }
+      const trimmedNewPin = String(sched.new_pin).trim();
+      const pinVersion = await computePinVersionHash(room.id, pinType, trimmedNewPin);
+      return {
+        pin_code: trimmedNewPin,
+        pin_version: pinVersion,
+        pin_type: pinType,
+        pin_source: 'scheduled_pending',
+        schedule_id: sched.id || null,
+        schedule_status: sched.status || 'pending',
+        schedule_effective_at: sched.effective_at || null,
+        schedule_updated_at: sched.updated_at || null,
+        overdue_unapplied: false,
+        warning: null
+      };
+    }
+
+    // Check if an applied schedule exists for audit version linkage
+    const appliedSched = await db.prepare(`
+      SELECT id, effective_at, status, updated_at
+      FROM room_pin_schedules
+      WHERE room_id = ?
+        AND pin_type = ?
+        AND status = 'applied'
+        AND effective_at <= ?
+      ORDER BY effective_at DESC, id DESC
+      LIMIT 1
+    `).bind(room.id, pinType, startIso).first();
+
+    if (appliedSched) {
+      const pinVersion = currentPin ? await computePinVersionHash(room.id, pinType, currentPin) : null;
+      return {
+        pin_code: currentPin,
+        pin_version: pinVersion,
+        pin_type: pinType,
+        pin_source: currentPin ? 'room_current_after_schedule' : 'none',
+        schedule_id: appliedSched.id || null,
+        schedule_status: 'applied',
+        schedule_effective_at: appliedSched.effective_at || null,
+        schedule_updated_at: appliedSched.updated_at || null,
+        overdue_unapplied: false,
+        warning: null
+      };
     }
   } catch (_) {}
 
-  return currentPin;
+  const fallbackVersion = currentPin ? await computePinVersionHash(room.id, pinType, currentPin) : null;
+  return {
+    pin_code: currentPin,
+    pin_version: fallbackVersion,
+    pin_type: pinType,
+    pin_source: currentPin ? 'room_current' : 'none',
+    schedule_id: null,
+    schedule_status: null,
+    schedule_effective_at: null,
+    schedule_updated_at: null,
+    overdue_unapplied: false,
+    warning: null
+  };
+}
+
+/**
+ * Selects the PIN that will be effective at a booking's start_time.
+ * If a pending/failed schedule for (room.id, pinType) has effective_at <= bookingStartIso,
+ * picks the latest such scheduled PIN; otherwise falls back to the room's current PIN.
+ */
+export async function resolveEffectiveRoomPinForBooking(db, room, bookingStartTime, isBuiltland = false, options = {}) {
+  const detail = await resolveEffectiveRoomPinDetailForBooking(db, room, bookingStartTime, isBuiltland, options);
+  return detail.pin_code;
+}
+
+/**
+ * Resolves effective PINs for all room items in a booking (supports single-room and multi-room).
+ */
+export async function resolveBookingRoomPins(db, booking, itemsWithRooms = [], { nowMs = Date.now(), roomUsesDoorPinFn = null } = {}) {
+  const isBuiltland = String(booking?.customer_type || '').toLowerCase().trim() === 'builtland';
+  const roomPins = [];
+  const overdueWarnings = [];
+
+  for (const item of (itemsWithRooms || [])) {
+    if (!item || !item.room_id) continue;
+    const room = {
+      id: item.room_id,
+      name: item.room_name || item.name || `ห้อง #${item.room_id}`,
+      pin_code: item.room_pin_code !== undefined ? item.room_pin_code : item.pin_code,
+      builtland_pin_code: item.room_builtland_pin_code !== undefined ? item.room_builtland_pin_code : item.builtland_pin_code
+    };
+    if (typeof roomUsesDoorPinFn === 'function' && !roomUsesDoorPinFn(room)) {
+      continue;
+    }
+    const detail = await resolveEffectiveRoomPinDetailForBooking(db, room, item.start_time, isBuiltland, { nowMs });
+    if (detail.overdue_unapplied && detail.warning) {
+      overdueWarnings.push(detail.warning);
+    }
+    roomPins.push({
+      booking_item_id: item.id || item.booking_item_id || null,
+      room_id: room.id,
+      room_name: room.name,
+      start_time: item.start_time || null,
+      end_time: item.end_time || null,
+      pin_code: detail.pin_code,
+      pin_version: detail.pin_version || null,
+      pin_type: detail.pin_type,
+      pin_source: detail.pin_source,
+      schedule_id: detail.schedule_id,
+      schedule_status: detail.schedule_status,
+      schedule_effective_at: detail.schedule_effective_at,
+      schedule_updated_at: detail.schedule_updated_at || null,
+      overdue_unapplied: detail.overdue_unapplied,
+      warning: detail.warning
+    });
+  }
+
+  const overdueRooms = roomPins
+    .filter(rp => rp.overdue_unapplied)
+    .map(rp => ({
+      booking_item_id: rp.booking_item_id,
+      room_id: rp.room_id,
+      room_name: rp.room_name,
+      schedule_id: rp.schedule_id,
+      schedule_status: rp.schedule_status,
+      schedule_effective_at: rp.schedule_effective_at,
+      warning: rp.warning
+    }));
+
+  return {
+    room_pins: roomPins,
+    has_overdue_warning: overdueWarnings.length > 0,
+    overdue_warnings: overdueWarnings,
+    overdue_rooms: overdueRooms
+  };
+}
+
+/**
+ * Records LINE door PIN delivery outcome in booking_history WITHOUT storing actual PIN digits.
+ * Only call when an actual delivery attempt was made (never for POS-only display).
+ */
+export async function recordDoorPinDeliveryHistory(db, {
+  bookingId,
+  roomPins = [],
+  channel = 'line_oa',
+  outcome = 'sent',
+  httpStatus = null,
+  errorReason = null,
+  mocked = false,
+  performedBy = 'staff',
+  nowIso = getBangkokNowLocalIso()
+}) {
+  if (!db || !bookingId) return false;
+  const action = outcome === 'sent' ? 'door_pin_sent' : 'door_pin_failed';
+  const safeDetails = {
+    channel,
+    outcome,
+    mocked: Boolean(mocked),
+    http_status: httpStatus,
+    error: errorReason || null,
+    recorded_at: nowIso,
+    rooms: (roomPins || []).map(rp => ({
+      booking_item_id: rp.booking_item_id || null,
+      room_id: rp.room_id,
+      room_name: rp.room_name || null,
+      pin_type: rp.pin_type || 'general',
+      pin_version: rp.pin_version || null,
+      pin_source: rp.pin_source || 'room_current',
+      schedule_id: rp.schedule_id || null,
+      schedule_effective_at: rp.schedule_effective_at || null,
+      schedule_updated_at: rp.schedule_updated_at || null,
+      overdue_unapplied: Boolean(rp.overdue_unapplied)
+    }))
+  };
+  try {
+    await db.prepare(`
+      INSERT INTO booking_history (booking_id, action, details, performed_by, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(bookingId, action, JSON.stringify(safeDetails), performedBy, nowIso).run();
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 /**
@@ -110,13 +346,35 @@ export async function resolveEffectiveRoomPinForBooking(db, room, bookingStartTi
  * 1) Active bookings spanning across effective_at (start_time < effective_at AND end_time > effective_at)
  * 2) Active bookings starting at/after effective_at that already had the old PIN sent/assigned
  */
-export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', effectiveAt }) {
+export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', effectiveAt, scheduleId = null, newPin = null }) {
   const normEff = normalizeBangkokEffectiveAt(effectiveAt);
   if (!roomId || !normEff) {
-    return { hasWarnings: false, spanningBookings: [], alreadySentBookings: [], warningMessages: [] };
+    return {
+      hasWarnings: false,
+      spanningBookings: [],
+      alreadySentBookings: [],
+      confirmedSentBookings: [],
+      alreadySentNewPinBookings: [],
+      confirmedNotSentBookings: [],
+      failedLineDeliveryBookings: [],
+      savedPinNoDeliveryBookings: [],
+      unknownStatusBookings: [],
+      warningMessages: []
+    };
   }
 
   const pType = normalizePinType(pinType);
+  let targetPinVersion = newPin ? await computePinVersionHash(roomId, pType, newPin) : null;
+  let currentSchedUpdatedAt = null;
+  if (!targetPinVersion && scheduleId) {
+    try {
+      const existingSched = await db.prepare('SELECT new_pin, updated_at FROM room_pin_schedules WHERE id = ?').bind(Number(scheduleId)).first();
+      if (existingSched?.new_pin) {
+        targetPinVersion = await computePinVersionHash(roomId, pType, existingSched.new_pin);
+      }
+      currentSchedUpdatedAt = existingSched?.updated_at || null;
+    } catch (_) {}
+  }
   const res = await db.prepare(`
     SELECT b.id AS booking_id,
            b.receipt_number,
@@ -137,8 +395,65 @@ export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', 
   `).bind(roomId, normEff).all();
 
   const rows = res?.results || [];
+
+  // Safely check booking_history for explicit door PIN delivery evidence (ordered newest first)
+  const deliveryMap = new Map();
+  if (rows.length > 0) {
+    try {
+      const bookingIds = Array.from(new Set(rows.map(r => Number(r.booking_id)).filter(Boolean)));
+      if (bookingIds.length > 0) {
+        const ph = bookingIds.map(() => '?').join(', ');
+        const histRes = await db.prepare(`
+          SELECT id, booking_id, action, details, created_at
+          FROM booking_history
+          WHERE booking_id IN (${ph})
+            AND action IN ('door_pin_sent', 'send_pin_success', 'door_pin_failed', 'send_pin_failed')
+          ORDER BY id DESC
+        `).bind(...bookingIds).all();
+        for (const h of (histRes?.results || [])) {
+          const bid = Number(h.booking_id);
+          if (!deliveryMap.has(bid)) {
+            let parsedDetails = null;
+            try { parsedDetails = h.details ? JSON.parse(h.details) : null; } catch (_) {}
+            const roomEntry = Array.isArray(parsedDetails?.rooms)
+              ? parsedDetails.rooms.find(rm => Number(rm.room_id) === Number(roomId) && (!rm.pin_type || rm.pin_type === pType))
+              : null;
+
+            if (h.action === 'door_pin_sent' || h.action === 'send_pin_success') {
+              // Check if this latest successful send ALREADY delivered the EXACT latest PIN version
+              let sentNewSchedule = false;
+              if (roomEntry) {
+                if (targetPinVersion) {
+                  // Strict version comparison: if PIN digits were edited (even on same schedule_id/effective_at),
+                  // pin_version differs and old send is NOT treated as having sent the new PIN!
+                  sentNewSchedule = Boolean(roomEntry.pin_version && roomEntry.pin_version === targetPinVersion);
+                } else {
+                  const idOrEffMatches = Boolean(
+                    (scheduleId && Number(roomEntry.schedule_id) === Number(scheduleId)) ||
+                    (roomEntry.schedule_effective_at && String(roomEntry.schedule_effective_at) >= normEff && ['scheduled_pending', 'room_current_after_schedule'].includes(roomEntry.pin_source))
+                  );
+                  const updatedAtMatches = !currentSchedUpdatedAt || (roomEntry.schedule_updated_at && roomEntry.schedule_updated_at === currentSchedUpdatedAt);
+                  sentNewSchedule = idOrEffMatches && updatedAtMatches;
+                }
+              }
+              deliveryMap.set(bid, sentNewSchedule ? 'sent_new' : 'sent_old');
+            } else if (h.action === 'door_pin_failed' || h.action === 'send_pin_failed') {
+              deliveryMap.set(bid, 'failed');
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // booking_history may not exist in minimal mock DBs
+    }
+  }
+
   const spanningBookings = [];
-  const alreadySentBookings = [];
+  const confirmedSentBookings = [];
+  const alreadySentNewPinBookings = [];
+  const failedLineDeliveryBookings = [];
+  const savedPinNoDeliveryBookings = [];
+  const unknownStatusBookings = [];
 
   for (const r of rows) {
     const isRowBuiltland = String(r.customer_type || '').toLowerCase().trim() === 'builtland';
@@ -156,27 +471,68 @@ export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', 
 
     if (sIso < normEff && eIso > normEff) {
       spanningBookings.push(summary);
-    } else if (sIso >= normEff && (r.line_user_id || (r.booking_pin && r.booking_pin !== '------') || (r.item_pin && r.item_pin !== '------'))) {
-      alreadySentBookings.push(summary);
+    } else if (sIso >= normEff) {
+      const deliveryEvidence = deliveryMap.get(Number(r.booking_id)) || null;
+      const hasSavedPin = Boolean(
+        (r.booking_pin && String(r.booking_pin).trim() !== '' && String(r.booking_pin).trim() !== '------') ||
+        (r.item_pin && String(r.item_pin).trim() !== '' && String(r.item_pin).trim() !== '------')
+      );
+
+      if (deliveryEvidence === 'sent_new') {
+        // Customer already received the new scheduled PIN after any previous send — no re-notify warning!
+        alreadySentNewPinBookings.push(summary);
+      } else if (deliveryEvidence === 'sent_old') {
+        confirmedSentBookings.push(summary);
+      } else if (deliveryEvidence === 'failed') {
+        // LINE delivery failed, but we cannot assert customer was never notified via another channel
+        failedLineDeliveryBookings.push(summary);
+      } else if (hasSavedPin) {
+        savedPinNoDeliveryBookings.push(summary);
+      } else {
+        unknownStatusBookings.push(summary);
+      }
     }
   }
 
   const warningMessages = [];
   if (spanningBookings.length > 0) {
     warningMessages.push(
-      `พบรายการจองที่ใช้งานคร่อมเวลาเปลี่ยนรหัสจำนวน ${spanningBookings.length} รายการ (อาจได้รับผลกระทบระหว่างใช้งานห้อง)`
+      `พบรายการจองที่ใช้งานคร่อมเวลาเปลี่ยนรหัสจำนวน ${spanningBookings.length} รายการ — อาจได้รับผลกระทบระหว่างใช้งานห้อง ควรแจ้งลูกค้าล่วงหน้า`
     );
   }
-  if (alreadySentBookings.length > 0) {
+  if (confirmedSentBookings.length > 0) {
     warningMessages.push(
-      `พบรายการจองหลังเวลาเปลี่ยนรหัสที่ระบบอาจส่งหรือกำหนดรหัสเดิมไปแล้วจำนวน ${alreadySentBookings.length} รายการ`
+      `มีหลักฐานว่าส่งรหัสเดิมสำเร็จแล้วจำนวน ${confirmedSentBookings.length} รายการ — ควรแจ้งรหัสใหม่ให้ลูกค้าก่อนเข้าใช้ห้อง`
     );
   }
+  if (savedPinNoDeliveryBookings.length > 0) {
+    warningMessages.push(
+      `มีรหัสเดิมในรายการจอง กรุณาตรวจสอบก่อนส่ง (จำนวน ${savedPinNoDeliveryBookings.length} รายการ — ไม่พบประวัติการส่งทาง LINE OA และไม่สามารถยืนยันการแจ้งผ่านช่องทางอื่นได้)`
+    );
+  }
+  if (failedLineDeliveryBookings.length > 0) {
+    warningMessages.push(
+      `พบประวัติพยายามส่งรหัสทาง LINE OA ไม่สำเร็จจำนวน ${failedLineDeliveryBookings.length} รายการ (ไม่สามารถยืนยันได้ว่าแจ้งผ่านช่องทางอื่นแล้วหรือไม่ — กรุณาตรวจสอบก่อนแจ้งลูกค้า)`
+    );
+  }
+  if (unknownStatusBookings.length > 0) {
+    warningMessages.push(
+      `ไม่ทราบสถานะการส่งรหัสจำนวน ${unknownStatusBookings.length} รายการ (การมีรายการจองล่วงหน้าอย่างเดียวไม่ถือว่าส่งรหัสแล้ว และไม่สามารถยืนยันการแจ้งผ่านช่องทางอื่นได้)`
+    );
+  }
+
+  const alreadySentBookings = [...confirmedSentBookings, ...savedPinNoDeliveryBookings];
 
   return {
     hasWarnings: warningMessages.length > 0,
     spanningBookings,
     alreadySentBookings,
+    confirmedSentBookings,
+    alreadySentNewPinBookings,
+    confirmedNotSentBookings: failedLineDeliveryBookings,
+    failedLineDeliveryBookings,
+    savedPinNoDeliveryBookings,
+    unknownStatusBookings,
     warningMessages
   };
 }
@@ -201,7 +557,13 @@ export async function checkPinScheduleImpactBatch(db, { items = [], effectiveAt 
 
     const room = await db.prepare('SELECT id, name FROM rooms WHERE id = ?').bind(roomId).first();
     const roomName = room?.name || `ห้อง #${roomId}`;
-    const impact = await checkPinScheduleImpact(db, { roomId, pinType, effectiveAt: normEff });
+    const impact = await checkPinScheduleImpact(db, {
+      roomId,
+      pinType,
+      effectiveAt: normEff,
+      scheduleId: rawItem?.schedule_id ?? rawItem?.scheduleId ?? null,
+      newPin: rawItem?.new_pin ?? rawItem?.newPin ?? null
+    });
     byRoom.push({
       room_id: roomId,
       room_name: roomName,
