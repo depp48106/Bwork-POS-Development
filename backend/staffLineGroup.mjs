@@ -102,6 +102,20 @@ export async function verifyLineWebhookSignature(rawBody, signatureHeader, chann
   return timingSafeEqualStr(expected, String(signatureHeader).trim());
 }
 
+export async function resolveLineChannelSecret(env) {
+  let channelSecret = '';
+  try {
+    const secretRow = await env.DB.prepare("SELECT value FROM settings WHERE key = 'line_channel_secret'").first();
+    if (secretRow?.value && String(secretRow.value).trim()) {
+      channelSecret = String(secretRow.value).trim();
+    }
+  } catch (_) {}
+  if (!channelSecret && env?.LINE_CHANNEL_SECRET) {
+    channelSecret = String(env.LINE_CHANNEL_SECRET).trim();
+  }
+  return channelSecret;
+}
+
 export async function resolveLineChannelCredentials(env) {
   let channelAccessToken = '';
   let channelSecret = '';
@@ -116,29 +130,27 @@ export async function resolveLineChannelCredentials(env) {
     channelAccessToken = String(env.LINE_CHANNEL_ACCESS_TOKEN).trim();
   }
 
-  try {
-    const secretRow = await env.DB.prepare("SELECT value FROM settings WHERE key = 'line_channel_secret'").first();
-    if (secretRow?.value && String(secretRow.value).trim()) {
-      channelSecret = String(secretRow.value).trim();
-    }
-  } catch (_) {}
-  if (!channelSecret && env.LINE_CHANNEL_SECRET) {
-    channelSecret = String(env.LINE_CHANNEL_SECRET).trim();
-  }
+  channelSecret = await resolveLineChannelSecret(env);
 
   return { channelAccessToken, channelSecret };
 }
 
-export async function fetchLineGroupName(groupId, channelAccessToken, fetchImpl = fetch) {
+export async function fetchLineGroupName(groupId, channelAccessToken, fetchImpl = fetch, timeoutMs = 4000) {
   const fallbackName = `กลุ่ม LINE (${String(groupId).slice(0, 8)}…)`;
   if (!channelAccessToken || !groupId) return fallbackName;
+  const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const res = await fetchImpl(`https://api.line.me/v2/bot/group/${encodeURIComponent(groupId)}/summary`, {
+    const fetchOpts = {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${channelAccessToken}`
       }
-    });
+    };
+    if (controller) {
+      fetchOpts.signal = controller.signal;
+    }
+    const res = await fetchImpl(`https://api.line.me/v2/bot/group/${encodeURIComponent(groupId)}/summary`, fetchOpts);
     if (!res.ok) return fallbackName;
     const data = await res.json().catch(() => null);
     if (data && typeof data.groupName === 'string' && data.groupName.trim()) {
@@ -147,6 +159,8 @@ export async function fetchLineGroupName(groupId, channelAccessToken, fetchImpl 
     return fallbackName;
   } catch (_) {
     return fallbackName;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -470,16 +484,20 @@ export async function sendStaffLinePinActivationNotification(env, { roomName, ef
   }
 }
 
+function isMissingTableError(err) {
+  return /no such table/i.test(String(err?.message || err || ''));
+}
+
 /**
  * Separates LINE webhook events BEFORE processing:
  * - Group/room events go ONLY to staff group link handling (never 1-on-1 customer booking flow, never auto-reply).
  * - 1-on-1 user events go ONLY to customer chat handler (never accept /bwork-link).
  */
 export async function processLineWebhookEvents(env, events, options = {}) {
-  await ensureStaffLineGroupTables(env.DB);
   const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const fetchImpl = options.fetchImpl || fetch;
+  const groupSummaryTimeoutMs = typeof options.groupSummaryTimeoutMs === 'number' ? options.groupSummaryTimeoutMs : 4000;
   const onCustomerPrivateEvent = typeof options.onCustomerPrivateEvent === 'function'
     ? options.onCustomerPrivateEvent
     : null;
@@ -511,16 +529,60 @@ export async function processLineWebhookEvents(env, events, options = {}) {
       const groupId = String(event.source.groupId).trim();
       const webhookEventId = String(event.webhookEventId || event.message?.id || '');
 
-      // Atomic single-use + expiry check (immune to duplicate webhook redelivery / race)
+      // Step A: Fast read-only pre-check (avoids calling LINE API or burning codes on invalid/expired/duplicate events)
+      let tokenRow = null;
+      try {
+        tokenRow = await env.DB.prepare(`
+          SELECT id, code, used_at, expires_at, webhook_event_id
+          FROM staff_line_link_tokens
+          WHERE code = ?
+        `).bind(code).first();
+      } catch (err) {
+        if (isMissingTableError(err)) {
+          await ensureStaffLineGroupTables(env.DB);
+          tokenRow = await env.DB.prepare(`
+            SELECT id, code, used_at, expires_at, webhook_event_id
+            FROM staff_line_link_tokens
+            WHERE code = ?
+          `).bind(code).first();
+        } else {
+          throw err;
+        }
+      }
+
+      if (!tokenRow || tokenRow.used_at !== null || tokenRow.expires_at <= nowIso) {
+        results.push({
+          type: 'group',
+          action: 'link_rejected',
+          reason: 'invalid_expired_or_already_used',
+          replied: false
+        });
+        continue;
+      }
+
+      // Step B: Resolve group name from LINE Messaging API BEFORE consuming the one-time code
+      const { channelAccessToken } = await resolveLineChannelCredentials(env);
+      const isMockGroupLookup = Boolean(
+        options.mockGroupName ||
+        (env && (env.STAGING_MOCK_LINE_API === 'true' || env.DISABLE_LIVE_LINE === 'true'))
+      );
+      const groupName = options.mockGroupName
+        ? String(options.mockGroupName)
+        : (isMockGroupLookup
+            ? `กลุ่ม LINE (${groupId.slice(0, 8)}…)`
+            : await fetchLineGroupName(groupId, channelAccessToken, fetchImpl, groupSummaryTimeoutMs));
+
+      // Step C: Atomic single-use + expiry claim (immune to concurrent/duplicate webhook redelivery)
       const consumeRes = await env.DB.prepare(`
         UPDATE staff_line_link_tokens
         SET used_at = ?,
             used_group_id = ?,
+            used_group_name = ?,
             webhook_event_id = ?
         WHERE code = ?
           AND used_at IS NULL
           AND expires_at > ?
-      `).bind(nowIso, groupId, webhookEventId, code, nowIso).run();
+      `).bind(nowIso, groupId, groupName, webhookEventId, code, nowIso).run();
 
       if (consumeRes?.meta?.changes !== 1) {
         results.push({
@@ -532,34 +594,44 @@ export async function processLineWebhookEvents(env, events, options = {}) {
         continue;
       }
 
-      // Resolve group name from LINE Messaging API (uses existing Channel Access Token)
-      const { channelAccessToken } = await resolveLineChannelCredentials(env);
-      const isMockGroupLookup = Boolean(
-        options.mockGroupName ||
-        (env && (env.STAGING_MOCK_LINE_API === 'true' || env.DISABLE_LIVE_LINE === 'true'))
-      );
-      const groupName = options.mockGroupName
-        ? String(options.mockGroupName)
-        : (isMockGroupLookup
-            ? `กลุ่ม LINE (${groupId.slice(0, 8)}…)`
-            : await fetchLineGroupName(groupId, channelAccessToken, fetchImpl));
-
-      await env.DB.prepare(
-        'UPDATE staff_line_link_tokens SET used_group_name = ? WHERE code = ?'
-      ).bind(groupName, code).run();
-
-      // Store as PENDING group awaiting Admin confirmation in POS (never overwrites confirmed destination yet)
-      await env.DB.prepare(`
-        INSERT INTO staff_line_notification_group
-          (id, status, pending_group_id, pending_group_name, pending_received_at, pending_code, updated_at)
-        VALUES (1, 'unlinked', ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          pending_group_id = excluded.pending_group_id,
-          pending_group_name = excluded.pending_group_name,
-          pending_received_at = excluded.pending_received_at,
-          pending_code = excluded.pending_code,
-          updated_at = excluded.updated_at
-      `).bind(groupId, groupName, nowIso, code, nowIso).run();
+      // Step D: Store as PENDING group awaiting Admin confirmation in POS.
+      // If saving fails, roll back token consumption so the one-time code is NEVER burned!
+      try {
+        await env.DB.prepare(`
+          INSERT INTO staff_line_notification_group
+            (id, status, pending_group_id, pending_group_name, pending_received_at, pending_code, updated_at)
+          VALUES (1, 'unlinked', ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            pending_group_id = excluded.pending_group_id,
+            pending_group_name = excluded.pending_group_name,
+            pending_received_at = excluded.pending_received_at,
+            pending_code = excluded.pending_code,
+            updated_at = excluded.updated_at
+        `).bind(groupId, groupName, nowIso, code, nowIso).run();
+      } catch (saveErr) {
+        try {
+          await env.DB.prepare(`
+            UPDATE staff_line_link_tokens
+            SET used_at = NULL,
+                used_group_id = NULL,
+                used_group_name = NULL,
+                webhook_event_id = NULL
+            WHERE code = ?
+              AND used_at = ?
+          `).bind(code, nowIso).run();
+        } catch (rollbackErr) {
+          console.error('[LINE-Webhook-Group] failed to roll back link code after save error:', rollbackErr?.message || rollbackErr);
+        }
+        console.error('[LINE-Webhook-Group] failed to save pending group:', saveErr?.message || saveErr);
+        results.push({
+          type: 'group',
+          action: 'link_save_failed',
+          reason: saveErr?.message || 'db_error',
+          rolled_back: true,
+          replied: false
+        });
+        continue;
+      }
 
       results.push({
         type: 'group',
@@ -584,4 +656,78 @@ export async function processLineWebhookEvents(env, events, options = {}) {
     customerEventsForwarded,
     results
   };
+}
+
+/**
+ * Fast-ACK HTTP handler for /api/line/webhook:
+ * - Runs BEFORE ensureD1Schema(env) so cold-start DDL never delays LINE's ~1.5-2s webhook timeout.
+ * - Verifies X-Line-Signature first, then returns HTTP 200 immediately.
+ * - Runs group link command processing asynchronously inside ctx.waitUntil(...).
+ */
+export async function handleLineWebhookRequest(request, env, ctx, corsHeaders = {}, options = {}) {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ success: true, message: 'LINE Webhook Ready' }), {
+      status: 200,
+      headers: corsHeaders
+    });
+  }
+
+  const rawBody = await request.text();
+  const signature = request.headers.get('x-line-signature') || request.headers.get('X-Line-Signature') || '';
+  const channelSecret = await resolveLineChannelSecret(env);
+
+  const sigOk = await verifyLineWebhookSignature(rawBody, signature, channelSecret);
+  if (!sigOk) {
+    return new Response(JSON.stringify({ success: false, error: 'Invalid LINE signature' }), {
+      status: 401,
+      headers: corsHeaders
+    });
+  }
+
+  let payload = {};
+  try {
+    payload = rawBody ? JSON.parse(rawBody) : {};
+  } catch (_) {
+    return new Response(JSON.stringify({ success: false, error: 'Invalid JSON payload' }), {
+      status: 400,
+      headers: corsHeaders
+    });
+  }
+
+  const events = Array.isArray(payload.events) ? payload.events : [];
+  const groupEvents = [];
+  const customerEvents = [];
+  for (const ev of events) {
+    const sourceType = ev?.source?.type || '';
+    if (sourceType === 'group' || sourceType === 'room') {
+      groupEvents.push(ev);
+    } else {
+      customerEvents.push(ev);
+    }
+  }
+
+  if (groupEvents.length > 0) {
+    const bgTask = processLineWebhookEvents(env, groupEvents, options).catch((err) => {
+      console.error('[LINE-Webhook-Group] async processing failed:', err?.message || err);
+    });
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(bgTask);
+    } else {
+      await bgTask;
+    }
+  }
+
+  if (customerEvents.length > 0 && typeof options.onCustomerPrivateEvent === 'function') {
+    for (const ev of customerEvents) {
+      await options.onCustomerPrivateEvent(ev);
+    }
+  }
+
+  return new Response(JSON.stringify({
+    success: true,
+    message: 'LINE Webhook Received',
+    events_count: events.length,
+    group_events_queued: groupEvents.length,
+    customer_events_forwarded: customerEvents.length
+  }), { status: 200, headers: corsHeaders });
 }

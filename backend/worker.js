@@ -4247,6 +4247,17 @@ export default {
       return new Response(null, { headers: corsHeaders });
     }
 
+    // Fast-path LINE Webhook Endpoint (runs BEFORE ensureD1Schema so cold-start DDL never delays LINE's webhook timeout)
+    if (pathname === '/api/line/webhook') {
+      try {
+        const { handleLineWebhookRequest } = await import('./staffLineGroup.mjs');
+        return await handleLineWebhookRequest(request, env, ctx, corsHeaders);
+      } catch (err) {
+        console.error('[LINE-Webhook] runtime error:', err?.message || err);
+        return new Response(JSON.stringify({ success: false, error: 'LINE Webhook Error' }), { status: 500, headers: corsHeaders });
+      }
+    }
+
     // Support Tickets Feature Gate (Hard blocked by default in production)
     if (pathname.startsWith('/api/public/support') || pathname.startsWith('/api/pos/support')) {
       if (env.ENABLE_SUPPORT_TICKETS !== 'true') {
@@ -14130,44 +14141,6 @@ export default {
         ).bind(ticketId, auth.user.username).run().catch(() => {});
 
         return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
-      }
-
-      // LINE Webhook Endpoint (existing Webhook URL & Channel credentials)
-      if (pathname === '/api/line/webhook') {
-        if (method !== 'POST') {
-          return new Response(JSON.stringify({ success: true, message: 'LINE Webhook Ready' }), { headers: corsHeaders });
-        }
-        const {
-          resolveLineChannelCredentials,
-          verifyLineWebhookSignature,
-          processLineWebhookEvents
-        } = await import('./staffLineGroup.mjs');
-
-        const rawBody = await request.text();
-        const signature = request.headers.get('x-line-signature') || request.headers.get('X-Line-Signature') || '';
-        const { channelSecret } = await resolveLineChannelCredentials(env);
-
-        const sigOk = await verifyLineWebhookSignature(rawBody, signature, channelSecret);
-        if (!sigOk) {
-          return new Response(JSON.stringify({ success: false, error: 'Invalid LINE signature' }), { status: 401, headers: corsHeaders });
-        }
-
-        let payload = {};
-        try {
-          payload = rawBody ? JSON.parse(rawBody) : {};
-        } catch (_) {
-          return new Response(JSON.stringify({ success: false, error: 'Invalid JSON payload' }), { status: 400, headers: corsHeaders });
-        }
-
-        const events = Array.isArray(payload.events) ? payload.events : [];
-        const processed = await processLineWebhookEvents(env, events);
-        return new Response(JSON.stringify({
-          success: true,
-          message: 'LINE Webhook Received',
-          events_count: events.length,
-          group_events_handled: processed.groupEventsHandled,
-          customer_events_forwarded: processed.customerEventsForwarded
-        }), { headers: corsHeaders });
       }
 
       return new Response(JSON.stringify({ error: 'Endpoint Not Found' }), { status: 404, headers: corsHeaders });

@@ -13,7 +13,8 @@ import {
   createStaffLineLinkCode,
   confirmPendingStaffLineGroup,
   sendStaffLineGroupTestMessage,
-  processLineWebhookEvents
+  processLineWebhookEvents,
+  handleLineWebhookRequest
 } from '../staffLineGroup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,11 +23,12 @@ const ROOT = path.resolve(__dirname, '..', '..');
 /**
  * Lightweight in-memory D1 mock supporting the exact SQL statements used by staffLineGroup.mjs
  */
-function createMockD1(initialSettings = {}) {
+function createMockD1(initialSettings = {}, mockOpts = {}) {
   const settings = new Map(Object.entries(initialSettings));
   const tokens = [];
   let tokenSeq = 1;
   let groupRow = null;
+  let failPendingGroupSaveRemaining = mockOpts.failPendingGroupSaveOnce ? 1 : 0;
 
   return {
     _debug: { settings, tokens, getGroupRow: () => groupRow },
@@ -68,13 +70,35 @@ function createMockD1(initialSettings = {}) {
             });
             return { meta: { changes: 1 } };
           }
+          if (normalized.startsWith('UPDATE staff_line_link_tokens SET used_at = NULL')) {
+            const [code, usedAt] = this.args;
+            let changes = 0;
+            for (const t of tokens) {
+              if (t.code === code && t.used_at === usedAt) {
+                t.used_at = null;
+                t.used_group_id = null;
+                t.used_group_name = null;
+                t.webhook_event_id = null;
+                changes = 1;
+                break;
+              }
+            }
+            return { meta: { changes } };
+          }
           if (normalized.startsWith('UPDATE staff_line_link_tokens SET used_at = ?')) {
-            const [used_at, used_group_id, webhook_event_id, code, nowIso] = this.args;
+            let used_at, used_group_id, used_group_name, webhook_event_id, code, nowIso;
+            if (normalized.includes('used_group_name = ?')) {
+              [used_at, used_group_id, used_group_name, webhook_event_id, code, nowIso] = this.args;
+            } else {
+              [used_at, used_group_id, webhook_event_id, code, nowIso] = this.args;
+              used_group_name = null;
+            }
             let changes = 0;
             for (const t of tokens) {
               if (t.code === code && t.used_at === null && t.expires_at > nowIso) {
                 t.used_at = used_at;
                 t.used_group_id = used_group_id;
+                t.used_group_name = used_group_name;
                 t.webhook_event_id = webhook_event_id;
                 changes = 1;
                 break;
@@ -92,6 +116,10 @@ function createMockD1(initialSettings = {}) {
             return { meta: { changes: 1 } };
           }
           if (normalized.startsWith('INSERT INTO staff_line_notification_group')) {
+            if (failPendingGroupSaveRemaining > 0) {
+              failPendingGroupSaveRemaining--;
+              throw new Error('Simulated D1 write failure on staff_line_notification_group');
+            }
             const [pending_group_id, pending_group_name, pending_received_at, pending_code, updated_at] = this.args;
             if (!groupRow) {
               groupRow = {
@@ -149,6 +177,11 @@ function createMockD1(initialSettings = {}) {
           if (normalized.startsWith('SELECT * FROM staff_line_notification_group') ||
               normalized.startsWith('SELECT status, confirmed_group_id')) {
             return groupRow ? { ...groupRow } : null;
+          }
+          if (normalized.startsWith('SELECT id, code, used_at, expires_at, webhook_event_id FROM staff_line_link_tokens')) {
+            const [code] = this.args;
+            const found = tokens.find(t => t.code === code);
+            return found ? { ...found } : null;
           }
           if (normalized.startsWith('SELECT code, created_at, expires_at FROM staff_line_link_tokens')) {
             const [nowIso] = this.args;
@@ -389,5 +422,193 @@ test('Staff LINE Notification Group: Signature, Linking, Admin Auth, Isolation, 
     });
     assert.equal(errRes.ok, false);
     assert.match(errRes.error, /ไม่สามารถส่งข้อความเข้ากลุ่มได้/);
+  });
+
+  await t.test('6. Fast-200 webhook ACK with ctx.waitUntil() under slow LINE Group Summary API (2200ms) + worker.js bypasses ensureD1Schema', async () => {
+    // Verify worker.js routes /api/line/webhook BEFORE ensureD1Schema(env)
+    const workerSrc = fs.readFileSync(path.join(ROOT, 'backend', 'worker.js'), 'utf8');
+    const webhookIdx = workerSrc.indexOf("if (pathname === '/api/line/webhook')");
+    const ensureSchemaIdx = workerSrc.indexOf('await ensureD1Schema(env);');
+    assert.ok(webhookIdx > 0 && ensureSchemaIdx > 0, 'Both /api/line/webhook and ensureD1Schema must exist in worker.js');
+    assert.ok(webhookIdx < ensureSchemaIdx, '/api/line/webhook must run BEFORE ensureD1Schema(env) to avoid cold-start timeout');
+
+    const secret = 'mock-oa-secret-fast-ack';
+    const db = createMockD1({
+      line_channel_access_token: 'mock-oa-token',
+      line_channel_secret: secret
+    });
+    const env = { DB: db };
+    const t0 = Date.parse('2026-11-30T06:18:35.000Z');
+    await createStaffLineLinkCode(env, 'admin', { nowMs: t0, ttlMinutes: 15, code: 'FAST200X' });
+
+    // Simulate slow LINE Group Summary API (2,200 ms — longer than LINE's ~1.8s webhook timeout)
+    const slowLineApiFetch = async (url) => {
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+      if (url.includes('/v2/bot/group/C_SLOW_GROUP_001/summary')) {
+        return {
+          ok: true,
+          json: async () => ({ groupId: 'C_SLOW_GROUP_001', groupName: 'กลุ่มแจ้งเตือนพนักงาน Bwork' })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const rawBody = JSON.stringify({
+      events: [{
+        type: 'message',
+        webhookEventId: 'evt-slow-001',
+        source: { type: 'group', groupId: 'C_SLOW_GROUP_001' },
+        message: { id: 'msg-slow-001', type: 'text', text: '/bwork-link FAST200X' }
+      }]
+    });
+    const sig = await computeLineSignature(rawBody, secret);
+    const req = new Request('https://api.example.com/api/line/webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Line-Signature': sig
+      },
+      body: rawBody
+    });
+
+    const waitUntilPromises = [];
+    const ctx = { waitUntil: (p) => waitUntilPromises.push(p) };
+
+    const startMs = Date.now();
+    const res = await handleLineWebhookRequest(req, env, ctx, {}, {
+      nowMs: t0 + 30_000,
+      fetchImpl: slowLineApiFetch,
+      groupSummaryTimeoutMs: 5000
+    });
+    const ackDurationMs = Date.now() - startMs;
+
+    assert.equal(res.status, 200, 'Webhook must immediately return HTTP 200');
+    assert.ok(ackDurationMs < 300, `Webhook ACK took ${ackDurationMs}ms, expected < 300ms (must not block on 2200ms LINE API)`);
+    assert.equal(waitUntilPromises.length, 1, 'Group link command must be scheduled via ctx.waitUntil');
+
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.group_events_queued, 1);
+
+    // Wait for background ctx.waitUntil task to complete
+    await Promise.all(waitUntilPromises);
+
+    // Admin in POS must now see pending group name and be able to click "ยืนยันกลุ่มนี้"
+    const state = await getStaffLineGroupState(env, t0 + 35_000);
+    assert.equal(state.status, 'unlinked');
+    assert.equal(state.pending_group?.group_name, 'กลุ่มแจ้งเตือนพนักงาน Bwork');
+
+    const confirmed = await confirmPendingStaffLineGroup(env, 'admin', { nowMs: t0 + 40_000 });
+    assert.equal(confirmed.ok, true);
+    assert.equal(confirmed.status, 'linked');
+    assert.equal(confirmed.confirmed_group?.group_name, 'กลุ่มแจ้งเตือนพนักงาน Bwork');
+  });
+
+  await t.test('7. Concurrent / duplicate webhook redelivery processes link code only once', async () => {
+    const db = createMockD1({
+      line_channel_access_token: 'mock-oa-token',
+      line_channel_secret: 'mock-secret'
+    });
+    const env = { DB: db };
+    const t0 = Date.parse('2026-11-30T06:20:00.000Z');
+    await createStaffLineLinkCode(env, 'admin', { nowMs: t0, ttlMinutes: 15, code: 'RACE9999' });
+
+    const delayedFetch = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return {
+        ok: true,
+        json: async () => ({ groupId: 'C_RACE_GROUP', groupName: 'ทีมหน้าเคาน์เตอร์' })
+      };
+    };
+
+    const ev = {
+      type: 'message',
+      webhookEventId: 'evt-race-1',
+      source: { type: 'group', groupId: 'C_RACE_GROUP' },
+      message: { id: 'm-race-1', type: 'text', text: '/bwork-link RACE9999' }
+    };
+
+    // Fire 2 concurrent deliveries for the exact same code
+    const [r1, r2] = await Promise.all([
+      processLineWebhookEvents(env, [ev], { nowMs: t0 + 5000, fetchImpl: delayedFetch }),
+      processLineWebhookEvents(env, [ev], { nowMs: t0 + 5000, fetchImpl: delayedFetch })
+    ]);
+
+    const actions = [r1.results[0].action, r2.results[0].action].sort();
+    assert.deepEqual(actions, ['link_rejected', 'pending_link_recorded']);
+
+    const state = await getStaffLineGroupState(env, t0 + 6000);
+    assert.equal(state.pending_group?.group_name, 'ทีมหน้าเคาน์เตอร์');
+  });
+
+  await t.test('8. Failed D1 pending group save rolls back token so one-time code is NOT burned', async () => {
+    const db = createMockD1(
+      { line_channel_access_token: 'mock-oa-token', line_channel_secret: 'mock-secret' },
+      { failPendingGroupSaveOnce: true }
+    );
+    const env = { DB: db };
+    const t0 = Date.parse('2026-11-30T06:25:00.000Z');
+    await createStaffLineLinkCode(env, 'admin', { nowMs: t0, ttlMinutes: 15, code: 'SAFE4321' });
+
+    const ev = {
+      type: 'message',
+      webhookEventId: 'evt-rollback-1',
+      source: { type: 'group', groupId: 'C_SAFE_GROUP' },
+      message: { id: 'm-safe-1', type: 'text', text: '/bwork-link SAFE4321' }
+    };
+
+    // First attempt fails on staff_line_notification_group write -> token MUST be rolled back
+    const failRes = await processLineWebhookEvents(env, [ev], {
+      nowMs: t0 + 5000,
+      mockGroupName: 'กลุ่มสำรองปลอดภัย'
+    });
+    assert.equal(failRes.results[0].action, 'link_save_failed');
+    assert.equal(failRes.results[0].rolled_back, true);
+
+    const stateAfterFail = await getStaffLineGroupState(env, t0 + 6000);
+    assert.equal(stateAfterFail.pending_group, null);
+    assert.equal(stateAfterFail.active_link_command?.code, 'SAFE4321', 'Code must remain active after rollback');
+
+    // Retry with the same code succeeds cleanly
+    const retryRes = await processLineWebhookEvents(env, [ev], {
+      nowMs: t0 + 7000,
+      mockGroupName: 'กลุ่มสำรองปลอดภัย'
+    });
+    assert.equal(retryRes.results[0].action, 'pending_link_recorded');
+    const stateAfterRetry = await getStaffLineGroupState(env, t0 + 8000);
+    assert.equal(stateAfterRetry.pending_group?.group_name, 'กลุ่มสำรองปลอดภัย');
+  });
+
+  await t.test('9. 1-on-1 customer chat events remain isolated in handleLineWebhookRequest', async () => {
+    const secret = 'mock-oa-secret-cust';
+    const db = createMockD1({ line_channel_secret: secret });
+    const env = { DB: db };
+    const rawBody = JSON.stringify({
+      events: [{
+        type: 'message',
+        source: { type: 'user', userId: 'U_CUST_777' },
+        message: { id: 'm-c1', type: 'text', text: 'จองห้องประชุม' }
+      }]
+    });
+    const sig = await computeLineSignature(rawBody, secret);
+    const req = new Request('https://api.example.com/api/line/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Line-Signature': sig },
+      body: rawBody
+    });
+
+    const waitUntilPromises = [];
+    const forwarded = [];
+    const res = await handleLineWebhookRequest(
+      req,
+      env,
+      { waitUntil: (p) => waitUntilPromises.push(p) },
+      {},
+      { onCustomerPrivateEvent: async (ev) => forwarded.push(ev) }
+    );
+    assert.equal(res.status, 200);
+    assert.equal(waitUntilPromises.length, 0, '1-on-1 customer chat must not schedule group link task');
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].source.userId, 'U_CUST_777');
   });
 });
