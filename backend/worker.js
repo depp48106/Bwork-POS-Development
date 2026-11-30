@@ -3233,7 +3233,22 @@ async function sendLineDoorPin(env, bookingId) {
     const tokenSetting = await env.DB.prepare("SELECT value FROM settings WHERE key = 'line_channel_access_token'").first();
     const channelAccessToken = tokenSetting?.value;
 
-    const flexCard = buildLineDoorPinFlex(booking, item, room);
+    // Select PIN effective at the booking's start_time (supports scheduled future PIN activation)
+    let effectiveRoom = room;
+    if (room && item?.start_time) {
+      try {
+        const { resolveEffectiveRoomPinForBooking } = await import('./roomPinSchedules.mjs');
+        const isBuiltland = String(booking.customer_type || '').toLowerCase().trim() === 'builtland';
+        const effectivePin = await resolveEffectiveRoomPinForBooking(env.DB, room, item.start_time, isBuiltland);
+        if (effectivePin) {
+          effectiveRoom = isBuiltland
+            ? { ...room, builtland_pin_code: effectivePin, pin_code: effectivePin }
+            : { ...room, pin_code: effectivePin };
+        }
+      } catch (_) {}
+    }
+
+    const flexCard = buildLineDoorPinFlex(booking, item, effectiveRoom);
 
     const dispatch = await dispatchLineMessagePush(env, channelAccessToken, {
       to: booking.line_user_id,
@@ -5163,6 +5178,11 @@ export default {
         if (!room_id || !date || !start_time || !end_time || !customer_name?.trim() || !department?.trim()) {
           return new Response(JSON.stringify({ error: 'กรุณากรอกข้อมูลให้ครบถ้วน (ห้อง, วันที่, เวลาเริ่ม-สิ้นสุด, แผนก, ชื่อผู้จอง)' }), { status: 400, headers: corsHeaders });
         }
+        const { validateActiveInternalDepartment } = await import('./internalDepartments.mjs');
+        const deptCheck = await validateActiveInternalDepartment(env.DB, department);
+        if (!deptCheck.ok) {
+          return new Response(JSON.stringify({ error: deptCheck.error }), { status: 400, headers: corsHeaders });
+        }
         const sHHMM = start_time.substring(0, 5);
         const eHHMM = end_time.substring(0, 5);
         if (eHHMM <= sHHMM) {
@@ -6881,6 +6901,16 @@ export default {
         const normalizedDetails = normalizeBookingDetails(booking_details);
         if (normalizedDetails.error) {
           return new Response(JSON.stringify({ error: normalizedDetails.error }), { status: 400, headers: corsHeaders });
+        }
+
+        // Validate active internal department on server when booking is Builtland internal
+        if (String(customer_type || '').toLowerCase().trim() === 'builtland') {
+          const { validateActiveInternalDepartment } = await import('./internalDepartments.mjs');
+          const deptVal = String(internal_department || department || '').trim();
+          const deptCheck = await validateActiveInternalDepartment(env.DB, deptVal);
+          if (!deptCheck.ok) {
+            return new Response(JSON.stringify({ error: deptCheck.error }), { status: 400, headers: corsHeaders });
+          }
         }
 
         // 1. Verify Overlap for all room items
@@ -11314,16 +11344,20 @@ export default {
         }
 
         // Verify Server-Confirmed LINE Recipient if token provided
+        let verifiedTokenUserId = null;
         const lineIdTokenHeader = request.headers.get('x-line-id-token') || bodyLineIdToken;
         if (lineIdTokenHeader) {
           const channelIdRow = await env.DB.prepare("SELECT value FROM settings WHERE key = 'line_channel_id'").first();
           const channelId = channelIdRow?.value?.trim() || env.LINE_CHANNEL_ID || '2011136579';
           const verified = await verifyWorkerLineIdTokenWithApi(env, lineIdTokenHeader, channelId);
-          if (verified && verified.userId && booking.line_user_id && verified.userId.trim() === booking.line_user_id.trim() && !booking.line_user_id_verified) {
-            try {
-              await env.DB.prepare('UPDATE bookings SET line_user_id_verified = 1 WHERE id = ?').bind(booking.id).run();
-              booking.line_user_id_verified = 1;
-            } catch (_) {}
+          if (verified && verified.userId) {
+            verifiedTokenUserId = verified.userId.trim();
+            if (booking.line_user_id && verifiedTokenUserId === booking.line_user_id.trim() && !booking.line_user_id_verified) {
+              try {
+                await env.DB.prepare('UPDATE bookings SET line_user_id_verified = 1 WHERE id = ?').bind(booking.id).run();
+                booking.line_user_id_verified = 1;
+              } catch (_) {}
+            }
           }
         }
         let windowMins = 15;
@@ -11489,6 +11523,29 @@ export default {
           }), { status: 503, headers: corsHeaders });
         }
 
+        // Trigger "ได้รับสลิปแล้ว / รอเจ้าหน้าที่ตรวจสอบ" LINE Flex Message to verified customer
+        // Isolated from slip upload result: failure never blocks customer from seeing reviewing status
+        let lineSlipNotification = null;
+        try {
+          const { triggerLineSlipReceivedNotification } = await import('./lineSlipReceived.mjs');
+          const updatedBookingSnapshot = {
+            ...booking,
+            payment_status: targetPaymentStatus,
+            slip_verify_status: 'pending_manual',
+            slip_image_url: savedSlipUrl || 'uploaded'
+          };
+          lineSlipNotification = await triggerLineSlipReceivedNotification(env, updatedBookingSnapshot, {
+            isServerConfirmedLineBinding,
+            verifiedTokenUserId,
+            acquireNotificationClaim,
+            finalizeNotificationClaim,
+            dispatchLineMessagePush
+          });
+        } catch (lineSlipErr) {
+          console.error('[LINE-Slip-Received] Non-blocking notification error:', lineSlipErr);
+          lineSlipNotification = { success: false, sent: false, status: 'failed', reason: lineSlipErr?.message || 'internal_error' };
+        }
+
         return new Response(JSON.stringify({
           success: true,
           auto_approved: false,
@@ -11496,6 +11553,7 @@ export default {
           slipUrl: savedSlipUrl,
           transRef: transRef || null,
           bankName: bankName || null,
+          line_notification: lineSlipNotification,
           message: 'ส่งหลักฐานการชำระเงินเรียบร้อยแล้ว กรุณารอเจ้าหน้าที่ตรวจสอบ'
         }), { headers: corsHeaders });
       }
@@ -12529,25 +12587,8 @@ export default {
 
       // Internal Departments: Public & Staff Availability endpoint (Active only)
       if ((pathname === '/api/public/departments' || pathname === '/api/departments') && method === 'GET') {
-        const DEFAULT_INTERNAL_DEPARTMENTS = [
-          { id: 'dept-1', name: 'ฝ่ายการเงินและบัญชี', active: true },
-          { id: 'dept-2', name: 'ฝ่ายขายและการตลาด', active: true },
-          { id: 'dept-3', name: 'ฝ่ายทรัพยากรบุคคลและธุรการ (HR)', active: true },
-          { id: 'dept-4', name: 'ฝ่ายเทคโนโลยีสารสนเทศ (IT)', active: true },
-          { id: 'dept-5', name: 'ฝ่ายบริหารโครงการและก่อสร้าง', active: true },
-          { id: 'dept-6', name: 'สำนักกรรมการผู้จัดการ / ผู้บริหาร', active: true }
-        ];
-        let depts = DEFAULT_INTERNAL_DEPARTMENTS;
-        try {
-          const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'internal_departments'").first();
-          if (row && row.value) {
-            const parsed = JSON.parse(row.value);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              depts = parsed;
-            }
-          }
-        } catch (_) {}
-        const activeDepts = depts.filter(d => d.active !== false);
+        const { getActiveInternalDepartments } = await import('./internalDepartments.mjs');
+        const activeDepts = await getActiveInternalDepartments(env.DB);
         return new Response(JSON.stringify({
           success: true,
           departments: activeDepts,
@@ -12555,78 +12596,93 @@ export default {
         }), { headers: corsHeaders });
       }
 
-      // Internal Departments: Admin/Settings Management (All departments, both active and inactive)
-      if (pathname === '/api/settings/departments') {
+      // Internal Departments: Admin-only Management (List with usage, Add, Rename, Toggle, Safe Delete)
+      if (pathname === '/api/settings/departments' || pathname.startsWith('/api/settings/departments/')) {
         const auth = await authenticateUser(request, env);
         if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
-
-        const DEFAULT_INTERNAL_DEPARTMENTS = [
-          { id: 'dept-1', name: 'ฝ่ายการเงินและบัญชี', active: true },
-          { id: 'dept-2', name: 'ฝ่ายขายและการตลาด', active: true },
-          { id: 'dept-3', name: 'ฝ่ายทรัพยากรบุคคลและธุรการ (HR)', active: true },
-          { id: 'dept-4', name: 'ฝ่ายเทคโนโลยีสารสนเทศ (IT)', active: true },
-          { id: 'dept-5', name: 'ฝ่ายบริหารโครงการและก่อสร้าง', active: true },
-          { id: 'dept-6', name: 'สำนักกรรมการผู้จัดการ / ผู้บริหาร', active: true }
-        ];
-
-        if (method === 'GET') {
-          let depts = DEFAULT_INTERNAL_DEPARTMENTS;
-          try {
-            const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'internal_departments'").first();
-            if (row && row.value) {
-              const parsed = JSON.parse(row.value);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                depts = parsed;
-              }
-            }
-          } catch (_) {}
-          return new Response(JSON.stringify({
-            success: true,
-            departments: depts
-          }), { headers: corsHeaders });
+        const { isStrictAdminUser } = await import('./staffLineGroup.mjs');
+        if (!isStrictAdminUser(auth.user)) {
+          return new Response(JSON.stringify({ error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถจัดการแผนกจองภายในได้' }), { status: 403, headers: corsHeaders });
         }
 
-        if (method === 'POST') {
-          const user = auth.user;
-          const isAdmin = user && (user.role === 'admin' || user.username === 'admin');
-          const perms = new Set((user?.permissions || '').split(',').map(p => p.trim()).filter(Boolean));
-          const canManage = isAdmin || perms.has('admin-management') || perms.has('admin-system') || perms.has('admin-general');
-          if (!canManage) {
-            return new Response(JSON.stringify({ error: 'ไม่มีสิทธิ์จัดการรายชื่อฝ่ายภายในบริษัท' }), { status: 403, headers: corsHeaders });
+        const {
+          listInternalDepartmentsWithUsage,
+          addInternalDepartment,
+          updateInternalDepartment,
+          deleteInternalDepartment,
+          getDepartmentBookingCounts,
+          loadInternalDepartments,
+          saveInternalDepartments
+        } = await import('./internalDepartments.mjs');
+
+        if (pathname === '/api/settings/departments' && method === 'GET') {
+          const departments = await listInternalDepartmentsWithUsage(env.DB);
+          return new Response(JSON.stringify({ success: true, departments }), { headers: corsHeaders });
+        }
+
+        if (pathname === '/api/settings/departments' && method === 'POST') {
+          const body = await request.json().catch(() => ({}));
+          if (body.action === 'add' || (typeof body.name === 'string' && !Array.isArray(body.departments))) {
+            const res = await addInternalDepartment(env.DB, body.name);
+            if (!res.ok) {
+              return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+            }
+            return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
           }
 
-          const body = await request.json().catch(() => ({}));
+          // Bulk save fallback (guards against deleting any department with booking history)
           const list = body.departments;
           if (!Array.isArray(list)) {
-            return new Response(JSON.stringify({ error: 'รูปแบบข้อมูลไม่ถูกต้อง (ต้องเป็นรายการ array)' }), { status: 400, headers: corsHeaders });
+            return new Response(JSON.stringify({ error: 'รูปแบบข้อมูลไม่ถูกต้อง' }), { status: 400, headers: corsHeaders });
           }
-
+          const existing = await loadInternalDepartments(env.DB);
+          const counts = await getDepartmentBookingCounts(env.DB);
+          const incomingIds = new Set(list.map(d => d.id).filter(Boolean));
+          for (const oldDept of existing) {
+            if (!incomingIds.has(oldDept.id) && (counts.get(oldDept.name) || 0) > 0) {
+              return new Response(JSON.stringify({
+                error: `แผนก "${oldDept.name}" มีประวัติการจองอยู่ ไม่สามารถลบได้ กรุณาปิดใช้งานแทน`
+              }), { status: 409, headers: corsHeaders });
+            }
+          }
           const cleanList = [];
           const seenNames = new Set();
           for (let i = 0; i < list.length; i++) {
             const item = list[i];
             const name = String(item.name || '').trim();
             if (!name) continue;
-            if (seenNames.has(name)) {
-              return new Response(JSON.stringify({ error: `ชื่อฝ่าย "${name}" ซ้ำกัน กรุณาแก้ไขไม่ให้ซ้ำกัน` }), { status: 400, headers: corsHeaders });
+            if (seenNames.has(name.toLowerCase())) {
+              return new Response(JSON.stringify({ error: `ชื่อแผนก "${name}" ซ้ำกัน` }), { status: 400, headers: corsHeaders });
             }
-            seenNames.add(name);
-            cleanList.push({
-              id: item.id || `dept-${Date.now()}-${i}`,
-              name,
-              active: item.active !== false
-            });
+            seenNames.add(name.toLowerCase());
+            cleanList.push({ id: item.id || `dept-${Date.now()}-${i}`, name, active: item.active !== false });
           }
-
-          const jsonVal = JSON.stringify(cleanList);
-          await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('internal_departments', ?) ON CONFLICT(key) DO UPDATE SET value = ?")
-            .bind(jsonVal, jsonVal).run();
-
+          await saveInternalDepartments(env.DB, cleanList);
           return new Response(JSON.stringify({
             success: true,
-            message: 'บันทึกรายชื่อฝ่ายภายในบริษัทเรียบร้อยแล้ว',
-            departments: cleanList
+            message: 'บันทึกรายชื่อแผนกจองภายในเรียบร้อยแล้ว',
+            departments: await listInternalDepartmentsWithUsage(env.DB)
           }), { headers: corsHeaders });
+        }
+
+        const deptIdMatch = pathname.match(/^\/api\/settings\/departments\/([^/]+)$/);
+        if (deptIdMatch) {
+          const deptId = decodeURIComponent(deptIdMatch[1]);
+          if (method === 'PATCH' || method === 'PUT') {
+            const body = await request.json().catch(() => ({}));
+            const res = await updateInternalDepartment(env.DB, deptId, { name: body.name, active: body.active });
+            if (!res.ok) {
+              return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+            }
+            return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+          }
+          if (method === 'DELETE') {
+            const res = await deleteInternalDepartment(env.DB, deptId);
+            if (!res.ok) {
+              return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+            }
+            return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+          }
         }
       }
 
@@ -12830,6 +12886,183 @@ export default {
             channelSecretStatus: 'unknown',
             liffIdStatus: 'unknown'
           }), { headers: corsHeaders });
+        }
+      }
+
+      // ==========================================
+      // STAFF LINE NOTIFICATION GROUP (ADMIN ONLY)
+      // Isolated from customer booking LINE destinations
+      // ==========================================
+      if (pathname === '/api/settings/staff-line-group' && method === 'GET') {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const { isStrictAdminUser, getStaffLineGroupState } = await import('./staffLineGroup.mjs');
+        if (!isStrictAdminUser(auth.user)) {
+          return new Response(JSON.stringify({ error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถจัดการกลุ่มแจ้งเตือนพนักงานได้' }), { status: 403, headers: corsHeaders });
+        }
+        const state = await getStaffLineGroupState(env);
+        return new Response(JSON.stringify({ success: true, ...state }), { headers: corsHeaders });
+      }
+
+      if (pathname === '/api/settings/staff-line-group/link-code' && method === 'POST') {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const { isStrictAdminUser, createStaffLineLinkCode } = await import('./staffLineGroup.mjs');
+        if (!isStrictAdminUser(auth.user)) {
+          return new Response(JSON.stringify({ error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถสร้างรหัสเชื่อมกลุ่มได้' }), { status: 403, headers: corsHeaders });
+        }
+        const created = await createStaffLineLinkCode(env, auth.user.username);
+        return new Response(JSON.stringify({ success: true, ...created }), { headers: corsHeaders });
+      }
+
+      if (pathname === '/api/settings/staff-line-group/confirm' && method === 'POST') {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const { isStrictAdminUser, confirmPendingStaffLineGroup } = await import('./staffLineGroup.mjs');
+        if (!isStrictAdminUser(auth.user)) {
+          return new Response(JSON.stringify({ error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถยืนยันกลุ่มแจ้งเตือนพนักงานได้' }), { status: 403, headers: corsHeaders });
+        }
+        const result = await confirmPendingStaffLineGroup(env, auth.user.username);
+        if (!result.ok) {
+          return new Response(JSON.stringify({ success: false, error: result.error }), { status: result.status || 400, headers: corsHeaders });
+        }
+        return new Response(JSON.stringify({ success: true, ...result }), { headers: corsHeaders });
+      }
+
+      if (pathname === '/api/settings/staff-line-group/test' && method === 'POST') {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const { isStrictAdminUser, sendStaffLineGroupTestMessage } = await import('./staffLineGroup.mjs');
+        if (!isStrictAdminUser(auth.user)) {
+          return new Response(JSON.stringify({ error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถส่งข้อความทดสอบได้' }), { status: 403, headers: corsHeaders });
+        }
+        const result = await sendStaffLineGroupTestMessage(env);
+        if (!result.ok) {
+          return new Response(JSON.stringify({ success: false, error: result.error }), { status: result.httpStatus || 400, headers: corsHeaders });
+        }
+        return new Response(JSON.stringify({ success: true, ...result }), { headers: corsHeaders });
+      }
+
+      // ==========================================
+      // ROOM DOOR PINS & SCHEDULED PIN ACTIVATION
+      // ==========================================
+      if (pathname === '/api/settings/room-pins' && method === 'GET') {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const user = auth.user;
+        const isAdmin = user && (user.role === 'admin' || user.username === 'admin');
+        const perms = new Set((user?.permissions || '').split(',').map(p => p.trim()).filter(Boolean));
+        if (!isAdmin && !perms.has('admin-dooraccess') && !perms.has('admin-management')) {
+          return new Response(JSON.stringify({ error: 'ไม่มีสิทธิ์ดูรหัสเข้าห้อง' }), { status: 403, headers: corsHeaders });
+        }
+        const { results: rooms } = await env.DB.prepare(
+          'SELECT id, name, capacity, status, pin_code, builtland_pin_code FROM rooms ORDER BY name ASC'
+        ).all();
+        return new Response(JSON.stringify({ success: true, rooms: rooms || [] }), { headers: corsHeaders });
+      }
+
+      if (pathname.match(/^\/api\/settings\/room-pins\/(\d+)$/) && method === 'PUT') {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const user = auth.user;
+        const isAdmin = user && (user.role === 'admin' || user.username === 'admin');
+        const perms = new Set((user?.permissions || '').split(',').map(p => p.trim()).filter(Boolean));
+        if (!isAdmin && !perms.has('admin-dooraccess') && !perms.has('admin-management')) {
+          return new Response(JSON.stringify({ error: 'ไม่มีสิทธิ์แก้ไขรหัสเข้าห้อง' }), { status: 403, headers: corsHeaders });
+        }
+        const roomId = Number(pathname.match(/^\/api\/settings\/room-pins\/(\d+)$/)[1]);
+        const body = await request.json().catch(() => ({}));
+        const existing = await env.DB.prepare('SELECT id, name, pin_code, builtland_pin_code FROM rooms WHERE id = ?').bind(roomId).first();
+        if (!existing) return new Response(JSON.stringify({ error: 'ไม่พบห้องประชุม' }), { status: 404, headers: corsHeaders });
+
+        const nextPin = body.pin_code !== undefined ? (String(body.pin_code || '').trim() || null) : existing.pin_code;
+        const nextBuiltlandPin = body.builtland_pin_code !== undefined ? (String(body.builtland_pin_code || '').trim() || null) : existing.builtland_pin_code;
+        await env.DB.prepare('UPDATE rooms SET pin_code = ?, builtland_pin_code = ? WHERE id = ?')
+          .bind(nextPin, nextBuiltlandPin, roomId).run();
+        return new Response(JSON.stringify({
+          success: true,
+          message: `บันทึกรหัสเข้าห้อง "${existing.name}" เรียบร้อยแล้ว`,
+          room: { ...existing, pin_code: nextPin, builtland_pin_code: nextBuiltlandPin }
+        }), { headers: corsHeaders });
+      }
+
+      if (pathname === '/api/settings/room-pin-schedules' || pathname.startsWith('/api/settings/room-pin-schedules/')) {
+        const auth = await authenticateUser(request, env);
+        if (auth.error) return new Response(JSON.stringify({ error: auth.error }), { status: auth.status, headers: corsHeaders });
+        const { isStrictAdminUser } = await import('./staffLineGroup.mjs');
+        if (!isStrictAdminUser(auth.user)) {
+          return new Response(JSON.stringify({ error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถตั้งเวลาเปลี่ยนรหัสเข้าห้องได้' }), { status: 403, headers: corsHeaders });
+        }
+        const {
+          listRoomPinSchedules,
+          checkPinScheduleImpact,
+          createRoomPinSchedule,
+          updateRoomPinSchedule,
+          cancelRoomPinSchedule,
+          retryRoomPinScheduleNotification
+        } = await import('./roomPinSchedules.mjs');
+
+        if (pathname === '/api/settings/room-pin-schedules' && method === 'GET') {
+          const schedules = await listRoomPinSchedules(env.DB);
+          return new Response(JSON.stringify({ success: true, schedules }), { headers: corsHeaders });
+        }
+
+        if (pathname === '/api/settings/room-pin-schedules/check-impact' && method === 'POST') {
+          const body = await request.json().catch(() => ({}));
+          const impact = await checkPinScheduleImpact(env.DB, {
+            roomId: Number(body.room_id),
+            pinType: body.pin_type || 'general',
+            effectiveAt: body.effective_at
+          });
+          return new Response(JSON.stringify({ success: true, ...impact }), { headers: corsHeaders });
+        }
+
+        if (pathname === '/api/settings/room-pin-schedules' && method === 'POST') {
+          const body = await request.json().catch(() => ({}));
+          const res = await createRoomPinSchedule(env.DB, {
+            roomId: Number(body.room_id),
+            pinType: body.pin_type || 'general',
+            newPin: body.new_pin,
+            effectiveAt: body.effective_at,
+            createdBy: auth.user.username
+          });
+          if (!res.ok) {
+            return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          }
+          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+        }
+
+        const schedIdMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)$/);
+        if (schedIdMatch && (method === 'PUT' || method === 'PATCH')) {
+          const schedId = Number(schedIdMatch[1]);
+          const body = await request.json().catch(() => ({}));
+          const res = await updateRoomPinSchedule(env.DB, schedId, {
+            newPin: body.new_pin,
+            effectiveAt: body.effective_at,
+            pinType: body.pin_type
+          });
+          if (!res.ok) {
+            return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          }
+          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+        }
+
+        const cancelMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)\/cancel$/);
+        if (cancelMatch && method === 'POST') {
+          const res = await cancelRoomPinSchedule(env.DB, Number(cancelMatch[1]));
+          if (!res.ok) {
+            return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          }
+          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+        }
+
+        const retryMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)\/retry-notification$/);
+        if (retryMatch && method === 'POST') {
+          const res = await retryRoomPinScheduleNotification(env, Number(retryMatch[1]));
+          if (!res.ok) {
+            return new Response(JSON.stringify({ success: false, error: res.error, schedule: res.schedule }), { status: res.status || 502, headers: corsHeaders });
+          }
+          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
         }
       }
 
@@ -13899,9 +14132,42 @@ export default {
         return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
       }
 
-      // LINE Webhook Endpoint
+      // LINE Webhook Endpoint (existing Webhook URL & Channel credentials)
       if (pathname === '/api/line/webhook') {
-        return new Response(JSON.stringify({ success: true, message: 'LINE Webhook Received' }), { headers: corsHeaders });
+        if (method !== 'POST') {
+          return new Response(JSON.stringify({ success: true, message: 'LINE Webhook Ready' }), { headers: corsHeaders });
+        }
+        const {
+          resolveLineChannelCredentials,
+          verifyLineWebhookSignature,
+          processLineWebhookEvents
+        } = await import('./staffLineGroup.mjs');
+
+        const rawBody = await request.text();
+        const signature = request.headers.get('x-line-signature') || request.headers.get('X-Line-Signature') || '';
+        const { channelSecret } = await resolveLineChannelCredentials(env);
+
+        const sigOk = await verifyLineWebhookSignature(rawBody, signature, channelSecret);
+        if (!sigOk) {
+          return new Response(JSON.stringify({ success: false, error: 'Invalid LINE signature' }), { status: 401, headers: corsHeaders });
+        }
+
+        let payload = {};
+        try {
+          payload = rawBody ? JSON.parse(rawBody) : {};
+        } catch (_) {
+          return new Response(JSON.stringify({ success: false, error: 'Invalid JSON payload' }), { status: 400, headers: corsHeaders });
+        }
+
+        const events = Array.isArray(payload.events) ? payload.events : [];
+        const processed = await processLineWebhookEvents(env, events);
+        return new Response(JSON.stringify({
+          success: true,
+          message: 'LINE Webhook Received',
+          events_count: events.length,
+          group_events_handled: processed.groupEventsHandled,
+          customer_events_forwarded: processed.customerEventsForwarded
+        }), { headers: corsHeaders });
       }
 
       return new Response(JSON.stringify({ error: 'Endpoint Not Found' }), { status: 404, headers: corsHeaders });
@@ -13919,6 +14185,14 @@ export default {
         await cancelExpiredBookings(env);
       } catch (cancelErr) {
         console.error('[Auto-Cancel] Scheduled auto-cancel error:', cancelErr);
+      }
+
+      // 1.5 Apply Scheduled Room PIN Activations in POS + Notify Staff LINE Group
+      try {
+        const { processDueRoomPinSchedules } = await import('./roomPinSchedules.mjs');
+        await processDueRoomPinSchedules(env);
+      } catch (pinSchedErr) {
+        console.error('[RoomPinSchedules] Scheduled PIN activation error:', pinSchedErr);
       }
 
       // 2. Daily Midnight Auto-Backup Trigger (Cloudflare Cron: 0 17 * * *)
@@ -14060,7 +14334,8 @@ const BACKUP_TABLES = [
   'booking_items', 'quotations', 'quotation_items',
   'payment_transactions', 'timeline_notes', 'booking_history',
   'cash_shifts', 'cash_drawer_logs',
-  'support_tickets', 'support_ticket_messages', 'support_ticket_attachments', 'support_ticket_events', 'support_ticket_reads'
+  'support_tickets', 'support_ticket_messages', 'support_ticket_attachments', 'support_ticket_events', 'support_ticket_reads',
+  'staff_line_notification_group', 'staff_line_link_tokens', 'room_pin_schedules'
 ];
 
 async function generateD1DumpSql(env) {

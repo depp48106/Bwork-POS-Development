@@ -203,18 +203,25 @@ function App() {
   // Ensure activeSettingsSubTab is permitted
   useEffect(() => {
     if (activeTab === 'settings' && user) {
+      const isStrictAdmin = String(user.role || '').toLowerCase() === 'admin' || user.username === 'admin';
       const subTabPermMap = {
         manage: 'manage',
         users: 'admin-users',
+        departments: '__admin_only__',
+        'room-pins': 'admin-dooraccess',
+        dooraccess: 'admin-dooraccess',
+        'staff-line-group': '__admin_only__',
         system: 'admin-system',
         promotion: 'admin-promotion',
         quotation: 'admin-quotation',
         backup: 'admin-backup',
-        dooraccess: 'admin-dooraccess',
         general: 'admin-general'
       };
       const requiredPerm = subTabPermMap[activeSettingsSubTab];
-      if (requiredPerm && !hasPermission(requiredPerm)) {
+      const allowed = requiredPerm === '__admin_only__'
+        ? isStrictAdmin
+        : (!requiredPerm || hasPermission(requiredPerm));
+      if (!allowed) {
         const fallback = getFirstAllowedSettingsTab(user);
         if (fallback) {
           setActiveSettingsSubTab(fallback);
@@ -1261,173 +1268,189 @@ function App() {
               textAlign: 'left'
             }}>
               <h2 style={{ fontSize: '1.5rem', fontWeight: 800, margin: '0 0 10px 8px', color: 'var(--text-main)' }}>Settings</h2>
-              
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {hasPermission('manage') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('manage')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'manage' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <Package size={16} />
-                    <span>จัดการคลังสินค้า</span>
-                  </button>
-                )}
 
-                {hasPermission('admin-users') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('users')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'users' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <Users size={16} />
-                    <span>จัดการผู้ใช้ & บทบาท</span>
-                  </button>
-                )}
+              {(() => {
+                const isStrictAdmin = Boolean(user && (String(user.role || '').toLowerCase() === 'admin' || user.username === 'admin'));
+                const btnStyle = {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '12px',
+                  width: '100%',
+                  textAlign: 'left',
+                  justifyContent: 'flex-start',
+                  boxSizing: 'border-box',
+                  height: '42px'
+                };
+                const groupLabelStyle = {
+                  fontSize: '0.72rem',
+                  fontWeight: 800,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                  color: 'var(--text-muted)',
+                  padding: '10px 8px 4px',
+                  marginTop: '4px'
+                };
 
-                {hasPermission('admin-system') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('system')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'system' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <Receipt size={16} />
-                    <span>ตั้งค่าระบบ & ใบเสร็จ</span>
-                  </button>
-                )}
+                const showProductsGroup = hasPermission('manage');
+                const showUsersGroup = hasPermission('admin-users') || isStrictAdmin;
+                const showBookingAccessGroup = hasPermission('admin-dooraccess') || isStrictAdmin;
+                const showSalesDocsGroup = hasPermission('admin-system') || hasPermission('admin-promotion') || hasPermission('admin-promotions') || hasPermission('admin-quotation');
+                const showSystemGroup = hasPermission('admin-backup') || hasPermission('admin-general');
 
-                {(hasPermission('admin-promotion') || hasPermission('admin-promotions')) && (
-                  <button
-                    onClick={() => {
-                      setActiveSettingsSubTab('promotion');
-                      if (typeof window !== 'undefined' && window.history?.pushState) {
-                        window.history.pushState({}, '', '/promotion-settings');
-                      }
-                    }}
-                    className={`top-menu-item ${activeSettingsSubTab === 'promotion' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <Tag size={16} />
-                    <span>ตั้งค่าโปรโมชั่น</span>
-                  </button>
-                )}
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', overflowY: 'auto' }}>
+                    {/* 1. สินค้าและห้อง */}
+                    {showProductsGroup && (
+                      <>
+                        <div style={groupLabelStyle}>สินค้าและห้อง</div>
+                        {hasPermission('manage') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('manage')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'manage' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Package size={16} />
+                            <span>จัดการคลังสินค้า</span>
+                          </button>
+                        )}
+                      </>
+                    )}
 
-                {hasPermission('admin-quotation') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('quotation')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'quotation' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <FileText size={16} />
-                    <span>ตั้งค่าใบเสนอราคา</span>
-                  </button>
-                )}
+                    {/* 2. ผู้ใช้และสิทธิ์ */}
+                    {showUsersGroup && (
+                      <>
+                        <div style={groupLabelStyle}>ผู้ใช้และสิทธิ์</div>
+                        {hasPermission('admin-users') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('users')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'users' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Users size={16} />
+                            <span>จัดการผู้ใช้ & บทบาท</span>
+                          </button>
+                        )}
+                        {isStrictAdmin && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('departments')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'departments' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Home size={16} />
+                            <span>แผนกจองภายใน</span>
+                          </button>
+                        )}
+                      </>
+                    )}
 
-                {hasPermission('admin-backup') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('backup')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'backup' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <Database size={16} />
-                    <span>สำรองข้อมูล (Backup)</span>
-                  </button>
-                )}
+                    {/* 3. การจองและการเข้าห้อง */}
+                    {showBookingAccessGroup && (
+                      <>
+                        <div style={groupLabelStyle}>การจองและการเข้าห้อง</div>
+                        {hasPermission('admin-dooraccess') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('room-pins')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'room-pins' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Key size={16} />
+                            <span>รหัสเข้าห้อง</span>
+                          </button>
+                        )}
+                        {hasPermission('admin-dooraccess') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('dooraccess')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'dooraccess' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <KeyRound size={16} />
+                            <span>ระบบจอง LINE & รหัสเข้าห้อง</span>
+                          </button>
+                        )}
+                        {isStrictAdmin && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('staff-line-group')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'staff-line-group' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Bell size={16} />
+                            <span>กลุ่มแจ้งเตือนพนักงาน</span>
+                          </button>
+                        )}
+                      </>
+                    )}
 
-                {hasPermission('admin-dooraccess') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('dooraccess')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'dooraccess' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <KeyRound size={16} />
-                    <span>ระบบจอง LINE & รหัสเข้าห้อง</span>
-                  </button>
-                )}
+                    {/* 4. การขายและเอกสาร */}
+                    {showSalesDocsGroup && (
+                      <>
+                        <div style={groupLabelStyle}>การขายและเอกสาร</div>
+                        {hasPermission('admin-system') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('system')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'system' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Receipt size={16} />
+                            <span>ตั้งค่าระบบ & ใบเสร็จ</span>
+                          </button>
+                        )}
+                        {(hasPermission('admin-promotion') || hasPermission('admin-promotions')) && (
+                          <button
+                            onClick={() => {
+                              setActiveSettingsSubTab('promotion');
+                              if (typeof window !== 'undefined' && window.history?.pushState) {
+                                window.history.pushState({}, '', '/promotion-settings');
+                              }
+                            }}
+                            className={`top-menu-item ${activeSettingsSubTab === 'promotion' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Tag size={16} />
+                            <span>ตั้งค่าโปรโมชั่น</span>
+                          </button>
+                        )}
+                        {hasPermission('admin-quotation') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('quotation')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'quotation' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <FileText size={16} />
+                            <span>ตั้งค่าใบเสนอราคา</span>
+                          </button>
+                        )}
+                      </>
+                    )}
 
-                {hasPermission('admin-general') && (
-                  <button
-                    onClick={() => setActiveSettingsSubTab('general')}
-                    className={`top-menu-item ${activeSettingsSubTab === 'general' ? 'active' : ''}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      width: '100%',
-                      textAlign: 'left',
-                      justifyContent: 'flex-start',
-                      boxSizing: 'border-box',
-                      height: '44px'
-                    }}
-                  >
-                    <Sliders size={16} />
-                    <span>ทั่วไป</span>
-                  </button>
-                )}
-              </div>
+                    {/* 5. ระบบ */}
+                    {showSystemGroup && (
+                      <>
+                        <div style={groupLabelStyle}>ระบบ</div>
+                        {hasPermission('admin-backup') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('backup')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'backup' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Database size={16} />
+                            <span>สำรองข้อมูล (Backup)</span>
+                          </button>
+                        )}
+                        {hasPermission('admin-general') && (
+                          <button
+                            onClick={() => setActiveSettingsSubTab('general')}
+                            className={`top-menu-item ${activeSettingsSubTab === 'general' ? 'active' : ''}`}
+                            style={btnStyle}
+                          >
+                            <Sliders size={16} />
+                            <span>ทั่วไป</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Right Work Area */}
@@ -1439,7 +1462,10 @@ function App() {
               flexDirection: 'column'
             }}>
               {activeSettingsSubTab === 'users' && hasPermission('admin-users') && <SettingsPanel viewMode="users" currentUser={user} onUserUpdate={setUser} onSettingsUpdate={fetchSettings} sysAlert={customAlert} sysConfirm={customConfirm} sysPrompt={customPrompt} />}
+              {activeSettingsSubTab === 'departments' && (String(user?.role || '').toLowerCase() === 'admin' || user?.username === 'admin') && <SettingsPanel viewMode="departments" currentUser={user} onUserUpdate={setUser} onSettingsUpdate={fetchSettings} sysAlert={customAlert} sysConfirm={customConfirm} sysPrompt={customPrompt} />}
               {activeSettingsSubTab === 'manage' && hasPermission('manage') && <ManagementPanel sysAlert={customAlert} sysConfirm={customConfirm} />}
+              {activeSettingsSubTab === 'room-pins' && hasPermission('admin-dooraccess') && <SettingsPanel viewMode="room-pins" currentUser={user} onUserUpdate={setUser} onSettingsUpdate={fetchSettings} sysAlert={customAlert} sysConfirm={customConfirm} sysPrompt={customPrompt} />}
+              {activeSettingsSubTab === 'staff-line-group' && (String(user?.role || '').toLowerCase() === 'admin' || user?.username === 'admin') && <SettingsPanel viewMode="staff-line-group" currentUser={user} onUserUpdate={setUser} onSettingsUpdate={fetchSettings} sysAlert={customAlert} sysConfirm={customConfirm} sysPrompt={customPrompt} />}
               {activeSettingsSubTab === 'system' && hasPermission('admin-system') && <SettingsPanel viewMode="system" currentUser={user} onUserUpdate={setUser} onSettingsUpdate={fetchSettings} sysAlert={customAlert} sysConfirm={customConfirm} sysPrompt={customPrompt} />}
               {activeSettingsSubTab === 'promotion' && (hasPermission('admin-promotion') || hasPermission('admin-promotions')) && <PromotionSettings sysAlert={customAlert} />}
               {activeSettingsSubTab === 'quotation' && hasPermission('admin-quotation') && <SettingsPanel viewMode="quotation" currentUser={user} onUserUpdate={setUser} onSettingsUpdate={fetchSettings} sysAlert={customAlert} sysConfirm={customConfirm} sysPrompt={customPrompt} />}

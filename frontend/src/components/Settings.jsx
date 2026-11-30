@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Save, CloudLightning, CheckCircle2, AlertTriangle, Cloud, Users, UserPlus, KeyRound, Trash2, Plus, Sliders, X, Edit2, Settings, Printer, ChevronDown, Database, Smartphone, CreditCard, Building2, Download, RefreshCw, ExternalLink, ShieldCheck, Clock, FileText, UploadCloud, RotateCcw, Upload } from 'lucide-react';
 import DoorAccessSettings from './DoorAccessSettings';
 import PromotionSettings from './PromotionSettings';
+import InternalDepartmentsSettings from './InternalDepartmentsSettings';
+import RoomPinSettings from './RoomPinSettings';
+import StaffLineGroupSettings from './StaffLineGroupSettings';
 import { PERMISSION_GROUPS, DEFAULT_STAFF_PERMISSIONS } from '../config/menuConfig';
 
 function SettingsPanel({ viewMode, currentUser, onUserUpdate, onSettingsUpdate, sysAlert, sysConfirm, sysPrompt, onClearHistory }) {
@@ -633,6 +636,9 @@ function SettingsPanel({ viewMode, currentUser, onUserUpdate, onSettingsUpdate, 
         <div>
           <h1 className="tab-title">
             {viewMode === 'users' && 'จัดการสิทธิ์บัญชีผู้ใช้'}
+            {viewMode === 'departments' && 'แผนกจองภายใน'}
+            {viewMode === 'room-pins' && 'รหัสเข้าห้อง'}
+            {viewMode === 'staff-line-group' && 'กลุ่มแจ้งเตือนพนักงาน'}
             {viewMode === 'system' && 'ตั้งค่าใบเสร็จ & บัญชีรับเงิน'}
             {viewMode === 'promotion' && 'ตั้งค่าโปรโมชั่น'}
             {viewMode === 'backup' && 'จัดการฐานข้อมูล'}
@@ -642,6 +648,9 @@ function SettingsPanel({ viewMode, currentUser, onUserUpdate, onSettingsUpdate, 
           </h1>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>
             {viewMode === 'users' && 'บริหารบัญชีพนักงานต้อนรับและแอดมิน เพื่อสิทธิ์การเปิดบิลและจัดการฐานข้อมูล'}
+            {viewMode === 'departments' && 'จัดการรายชื่อแผนกจองภายในสำหรับประชาสัมพันธ์ POS และหน้าจองพนักงาน /staff-booking'}
+            {viewMode === 'room-pins' && 'เปิดดูและจัดการรหัสเข้าห้องประชุม รวมถึงตั้งเวลาให้รหัสใหม่มีผลใน POS อัตโนมัติ'}
+            {viewMode === 'staff-line-group' && 'ผูกกลุ่ม LINE พนักงานผ่าน Bwork LINE OA และทดสอบการส่งแจ้งเตือน'}
             {viewMode === 'system' && 'ตั้งค่าข้อมูลบริษัท ข้อความใบเสร็จ และข้อมูลบัญชีธนาคาร/พร้อมเพย์ สำหรับรับชำระเงินระบบออนไลน์'}
             {viewMode === 'promotion' && 'จัดการโปรโมชั่นสำหรับการจองออนไลน์'}
             {viewMode === 'backup' && 'จัดการการสำรองข้อมูล คัดลอกฐานข้อมูล และล้างข้อมูลประวัติการทำรายการเพื่อรีเซ็ตระบบ'}
@@ -653,6 +662,21 @@ function SettingsPanel({ viewMode, currentUser, onUserUpdate, onSettingsUpdate, 
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+
+        {/* VIEW: INTERNAL DEPARTMENTS (ADMIN ONLY) */}
+        {viewMode === 'departments' && (
+          <InternalDepartmentsSettings sysAlert={sysAlert} sysConfirm={sysConfirm} />
+        )}
+
+        {/* VIEW: ROOM DOOR PINS & SCHEDULED ACTIVATION */}
+        {viewMode === 'room-pins' && (
+          <RoomPinSettings sysAlert={sysAlert} sysConfirm={sysConfirm} />
+        )}
+
+        {/* VIEW: STAFF LINE NOTIFICATION GROUP (ADMIN ONLY) */}
+        {viewMode === 'staff-line-group' && (
+          <StaffLineGroupSettings sysAlert={sysAlert} />
+        )}
         
         {/* VIEW: PROMOTION SETTINGS */}
         {viewMode === 'promotion' && (

@@ -321,8 +321,6 @@ function ManagementPanel({ sysAlert, sysConfirm }) {
         image_url: currentItemForm.image_url || null,
         image_position_x: typeof currentItemForm.image_position_x === 'number' ? Math.max(0, Math.min(100, Math.round(currentItemForm.image_position_x))) : 50,
         image_position_y: typeof currentItemForm.image_position_y === 'number' ? Math.max(0, Math.min(100, Math.round(currentItemForm.image_position_y))) : 50,
-        pin_code: currentItemForm.pin_code || null,
-        builtland_pin_code: currentItemForm.builtland_pin_code || null,
         category: roomCategoryName
       };
     } else {
@@ -826,7 +824,6 @@ function ManagementPanel({ sysAlert, sysConfirm }) {
                 <tr>
                   <th style={{ padding: '20px 24px' }}>ชื่อรายการสินค้า / ห้องประชุม</th>
                   <th>ประเภทคลัง</th>
-                  <th style={{ textAlign: 'center' }}>รหัสผ่าน</th>
                   <th style={{ textAlign: 'right' }}>ราคา / อัตราค่าบริการ</th>
                   <th>รายละเอียด / ความจุ</th>
                   <th style={{ textAlign: 'center' }}>สถานะคลัง</th>
@@ -836,7 +833,7 @@ function ManagementPanel({ sysAlert, sysConfirm }) {
               <tbody>
                 {filteredInventory.length === 0 ? (
                   <tr>
-                    <td colSpan="7" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
+                    <td colSpan="6" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
                       <AlertCircle size={24} style={{ marginBottom: '8px', opacity: 0.5 }} />
                       <div>ไม่พบข้อมูลคลังที่ต้องการหา</div>
                     </td>
@@ -868,55 +865,6 @@ function ManagementPanel({ sysAlert, sysConfirm }) {
                         }}>
                           {item.category}
                         </span>
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        {item.dbType === 'room' ? (
-                          <div style={{ display: 'inline-flex', flexDirection: 'column', gap: '4px', alignItems: 'center' }}>
-                            {item.pin_code && (
-                              <span style={{ 
-                                fontFamily: 'monospace', 
-                                fontWeight: '800', 
-                                fontSize: '0.82rem', 
-                                padding: '2px 8px', 
-                                borderRadius: '6px', 
-                                backgroundColor: 'rgba(16, 185, 129, 0.12)', 
-                                color: '#10b981',
-                                border: '1px solid rgba(16, 185, 129, 0.25)',
-                                letterSpacing: '0.5px',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                              }} title="รหัสผ่านสำหรับลูกค้าทั่วไป (LINE OA / Walk-in / Basecamp)">
-                                <KeyRound size={11} />
-                                {item.pin_code}
-                              </span>
-                            )}
-                            {item.builtland_pin_code && (
-                              <span style={{ 
-                                fontFamily: 'monospace', 
-                                fontWeight: '800', 
-                                fontSize: '0.82rem', 
-                                padding: '2px 8px', 
-                                borderRadius: '6px', 
-                                backgroundColor: 'rgba(249, 115, 22, 0.12)', 
-                                color: '#ea580c',
-                                border: '1px solid rgba(249, 115, 22, 0.25)',
-                                letterSpacing: '0.5px',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                              }} title="รหัสผ่านเฉพาะพนักงาน Builtland">
-                                <Building2 size={11} />
-                                {item.builtland_pin_code}
-                              </span>
-                            )}
-                            {!item.pin_code && !item.builtland_pin_code && (
-                              <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>-</span>
-                            )}
-                          </div>
-                        ) : (
-                          <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>-</span>
-                        )}
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: '800', fontSize: '1.05rem', color: 'var(--primary-color)' }}>
                         {item.dbType === 'service' ? (
@@ -1272,43 +1220,21 @@ function ManagementPanel({ sysAlert, sysConfirm }) {
                 </div>
               </div>
 
-              {/* Room Door PIN Codes (Customer & Builtland) */}
+              {/* Room Door PINs moved to Settings -> การจองและการเข้าห้อง -> รหัสเข้าห้อง */}
               {itemForm.dbType === 'room' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#10b981', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <KeyRound size={14} style={{ color: '#10b981' }} />
-                      <span>รหัสเข้าห้องลูกค้าทั่วไป</span>
-                    </label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="เช่น 393478#"
-                      value={itemForm.pin_code || ''}
-                      onChange={e => setItemForm({ ...itemForm, pin_code: e.target.value })}
-                      style={{ height: '42px', fontSize: '0.9rem', padding: '0 12px', borderRadius: '10px', fontWeight: 'bold', letterSpacing: '1px' }}
-                    />
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
-                      * สำหรับ LINE OA, Walk-in และ Basecamp
-                    </span>
-                  </div>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#ea580c', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Building2 size={14} style={{ color: '#ea580c' }} />
-                      <span>รหัสเข้าห้อง Builtland</span>
-                    </label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="เช่น 112233#"
-                      value={itemForm.builtland_pin_code || ''}
-                      onChange={e => setItemForm({ ...itemForm, builtland_pin_code: e.target.value })}
-                      style={{ height: '42px', fontSize: '0.9rem', padding: '0 12px', borderRadius: '10px', fontWeight: 'bold', letterSpacing: '1px' }}
-                    />
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
-                      * เฉพาะพนักงาน Builtland (ไม่ส่งให้ลูกค้าทั่วไป)
-                    </span>
-                  </div>
+                <div style={{
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  backgroundColor: 'rgba(14, 165, 233, 0.08)',
+                  border: '1px solid rgba(14, 165, 233, 0.22)',
+                  fontSize: '0.78rem',
+                  color: 'var(--text-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}>
+                  <KeyRound size={14} style={{ color: '#0ea5e9', flexShrink: 0 }} />
+                  <span>การดูและจัดการรหัสเข้าห้องย้ายไปที่เมนู <strong>Settings → การจองและการเข้าห้อง → รหัสเข้าห้อง</strong></span>
                 </div>
               )}
 

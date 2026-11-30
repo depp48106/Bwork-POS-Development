@@ -178,6 +178,30 @@ function BookingPOS({ user, settings, sysAlert, preselectedRoom, clearPreselecte
     'ฝ่ายบริหารโครงการและก่อสร้าง',
     'สำนักกรรมการผู้จัดการ / ผู้บริหาร'
   ];
+  const [activeInternalDepartments, setActiveInternalDepartments] = useState(BUILTLAND_DEPARTMENTS);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/public/departments');
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled && Array.isArray(data.departments) && data.departments.length > 0) {
+            const names = data.departments.map(d => d.name).filter(Boolean);
+            if (names.length > 0) {
+              setActiveInternalDepartments(names);
+              setCustomer(prev => ({
+                ...prev,
+                internal_department: names.includes(prev.internal_department) ? prev.internal_department : names[0]
+              }));
+            }
+          }
+        }
+      } catch (_) {}
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const [paymentStatus, setPaymentStatus] = useState('paid');
   const [paymentMethod, setPaymentMethod] = useState('cash');
@@ -4466,6 +4490,31 @@ function BookingPOS({ user, settings, sysAlert, preselectedRoom, clearPreselecte
                           outline: 'none'
                         }}
                       />
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '6px', display: 'block' }}>
+                        แผนกจองภายใน <span style={{ color: 'var(--danger-color)' }}>*</span>
+                      </label>
+                      <select
+                        value={customer.internal_department || activeInternalDepartments[0] || ''}
+                        onChange={e => setCustomer({ ...customer, internal_department: e.target.value })}
+                        style={{
+                          width: '100%',
+                          height: '40px',
+                          borderRadius: '10px',
+                          border: '1px solid var(--border-color)',
+                          backgroundColor: 'var(--bg-card)',
+                          padding: '0 12px',
+                          fontSize: '0.84rem',
+                          color: 'var(--text-main)',
+                          outline: 'none'
+                        }}
+                      >
+                        {activeInternalDepartments.map(deptName => (
+                          <option key={deptName} value={deptName}>{deptName}</option>
+                        ))}
+                      </select>
                     </div>
 
                     <div style={{
