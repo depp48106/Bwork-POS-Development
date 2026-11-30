@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { KeyRound, Eye, EyeOff, Save, Clock, AlertTriangle, RefreshCw, XCircle, Edit2, Send, CheckCircle2, CalendarClock } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { KeyRound, Eye, EyeOff, Save, AlertTriangle, RefreshCw, XCircle, Edit2, Send, CalendarClock, Plus, Trash2 } from 'lucide-react';
 import { authManager } from '../authManager';
 import ThaiDateTimePicker from './ThaiDateTimePicker';
 import { formatBangkokThaiDateTime } from '../utils/thaiDateHelper';
@@ -15,6 +15,16 @@ function formatBkkLocal(localIso) {
   return formatBangkokThaiDateTime(localIso);
 }
 
+let rowKeyCounter = 1;
+function makeScheduleRow(roomId = '', pinType = 'general', newPin = '') {
+  return {
+    key: `row_${rowKeyCounter++}`,
+    room_id: String(roomId || ''),
+    pin_type: pinType || 'general',
+    new_pin: String(newPin || '')
+  };
+}
+
 function RoomPinSettings({ sysAlert, sysConfirm }) {
   const currentUser = authManager.getUser();
   const isAdminUser = isStrictAdmin(currentUser);
@@ -24,15 +34,13 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
   const [editingPins, setEditingPins] = useState({});
   const [savingRoomId, setSavingRoomId] = useState(null);
 
-  // Scheduled PIN Activation state (Admin only)
+  // Scheduled PIN Activation state (Admin only — supports single & multi-room batch)
   const [schedules, setSchedules] = useState([]);
-  const [schedForm, setSchedForm] = useState({
-    room_id: '',
-    pin_type: 'general',
-    new_pin: '',
-    effective_at: ''
-  });
+  const [schedEffectiveAt, setSchedEffectiveAt] = useState('');
+  const [schedRows, setSchedRows] = useState([makeScheduleRow('', 'general', '')]);
   const [editingScheduleId, setEditingScheduleId] = useState(null);
+  const [revealedSchedulePins, setRevealedSchedulePins] = useState({});
+  const [loadingRevealId, setLoadingRevealId] = useState(null);
   const [impactWarning, setImpactWarning] = useState(null);
   const [checkingImpact, setCheckingImpact] = useState(false);
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
@@ -53,8 +61,10 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
       const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.rooms)) {
         setRooms(data.rooms);
-        if (data.rooms.length > 0 && !schedForm.room_id) {
-          setSchedForm(prev => ({ ...prev, room_id: String(data.rooms[0].id) }));
+        if (data.rooms.length > 0) {
+          setSchedRows(prev => prev.map((row, idx) => (
+            idx === 0 && !row.room_id ? { ...row, room_id: String(data.rooms[0].id) } : row
+          )));
         }
       }
     } catch (_) {}
@@ -124,8 +134,28 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
     }
   };
 
-  const runImpactCheck = async (form) => {
-    if (!isAdminUser || !form.room_id || !form.effective_at) {
+  // Detect duplicate (room_id, pin_type) pairs in the current batch
+  const duplicateRowKeys = useMemo(() => {
+    const counts = new Map();
+    for (const r of schedRows) {
+      if (!r.room_id) continue;
+      const k = `${r.room_id}:${r.pin_type}`;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const dups = new Set();
+    for (const r of schedRows) {
+      if (!r.room_id) continue;
+      const k = `${r.room_id}:${r.pin_type}`;
+      if ((counts.get(k) || 0) > 1) dups.add(r.key);
+    }
+    return dups;
+  }, [schedRows]);
+
+  const runImpactCheck = async (effectiveAt, rows) => {
+    const validItems = (rows || [])
+      .filter((r) => r.room_id)
+      .map((r) => ({ room_id: Number(r.room_id), pin_type: r.pin_type || 'general' }));
+    if (!isAdminUser || !effectiveAt || validItems.length === 0) {
       setImpactWarning(null);
       return null;
     }
@@ -135,9 +165,8 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
-          room_id: Number(form.room_id),
-          pin_type: form.pin_type,
-          effective_at: form.effective_at
+          effective_at: effectiveAt,
+          items: validItems
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -154,17 +183,121 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
     }
   };
 
+  const handleAddScheduleRow = () => {
+    const usedPairs = new Set(schedRows.map((r) => `${r.room_id}:${r.pin_type}`));
+    let nextRoomId = rooms[0] ? String(rooms[0].id) : '';
+    let nextPinType = 'general';
+
+    outer: for (const rm of rooms) {
+      for (const pt of ['general', 'builtland']) {
+        if (!usedPairs.has(`${rm.id}:${pt}`)) {
+          nextRoomId = String(rm.id);
+          nextPinType = pt;
+          break outer;
+        }
+      }
+    }
+
+    const nextRows = [...schedRows, makeScheduleRow(nextRoomId, nextPinType, '')];
+    setSchedRows(nextRows);
+    if (schedEffectiveAt) runImpactCheck(schedEffectiveAt, nextRows);
+  };
+
+  const handleUpdateScheduleRow = (rowKey, patch) => {
+    const nextRows = schedRows.map((r) => (r.key === rowKey ? { ...r, ...patch } : r));
+    setSchedRows(nextRows);
+    if (patch.room_id !== undefined || patch.pin_type !== undefined) {
+      if (schedEffectiveAt) runImpactCheck(schedEffectiveAt, nextRows);
+    }
+  };
+
+  const handleRemoveScheduleRow = (rowKey) => {
+    if (schedRows.length <= 1) return;
+    const nextRows = schedRows.filter((r) => r.key !== rowKey);
+    setSchedRows(nextRows);
+    if (schedEffectiveAt) runImpactCheck(schedEffectiveAt, nextRows);
+  };
+
+  const resetScheduleForm = () => {
+    setEditingScheduleId(null);
+    setSchedEffectiveAt('');
+    setSchedRows([makeScheduleRow(rooms[0] ? String(rooms[0].id) : '', 'general', '')]);
+    setImpactWarning(null);
+  };
+
+  const handleToggleRevealSchedulePin = async (schedId) => {
+    if (!isAdminUser) return;
+    if (revealedSchedulePins[schedId] !== undefined) {
+      setRevealedSchedulePins((prev) => {
+        const next = { ...prev };
+        delete next[schedId];
+        return next;
+      });
+      return;
+    }
+    setLoadingRevealId(schedId);
+    try {
+      const res = await fetch(`/api/settings/room-pin-schedules/${schedId}/pin`, { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.new_pin !== undefined) {
+        setRevealedSchedulePins((prev) => ({ ...prev, [schedId]: data.new_pin }));
+      } else {
+        setFeedback({ type: 'error', text: data.error || 'ไม่มีสิทธิ์เปิดดูรหัสผ่านกำหนดการนี้' });
+      }
+    } catch (_) {
+      setFeedback({ type: 'error', text: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้' });
+    } finally {
+      setLoadingRevealId(null);
+    }
+  };
+
+  const handleStartEditSchedule = async (sched) => {
+    setFeedback(null);
+    let pinValue = revealedSchedulePins[sched.id] || '';
+    if (!pinValue) {
+      try {
+        const res = await fetch(`/api/settings/room-pin-schedules/${sched.id}/pin`, { headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success && data.new_pin) {
+          pinValue = data.new_pin;
+        }
+      } catch (_) {}
+    }
+    const eff = String(sched.effective_at || '').replace(' ', 'T').slice(0, 16);
+    const editRow = makeScheduleRow(String(sched.room_id), sched.pin_type || 'general', pinValue);
+    setEditingScheduleId(sched.id);
+    setSchedEffectiveAt(eff);
+    setSchedRows([editRow]);
+    runImpactCheck(eff, [editRow]);
+  };
+
   const handleSaveSchedule = async (e) => {
     e.preventDefault();
     if (!isAdminUser) return;
     setFeedback(null);
 
-    if (!schedForm.effective_at) {
+    if (!schedEffectiveAt) {
       setFeedback({ type: 'error', text: 'กรุณาเลือกวัน–เวลาที่มีผล (เวลาไทย)' });
       return;
     }
+    if (duplicateRowKeys.size > 0) {
+      setFeedback({ type: 'error', text: 'พบห้องและประเภทรหัสซ้ำในชุดเดียวกัน กรุณาแก้ไขก่อนบันทึก' });
+      return;
+    }
+    for (let i = 0; i < schedRows.length; i++) {
+      const r = schedRows[i];
+      if (!r.room_id) {
+        setFeedback({ type: 'error', text: `แถวที่ ${i + 1}: กรุณาเลือกห้องประชุม` });
+        return;
+      }
+      const cleanPin = String(r.new_pin || '').trim();
+      if (cleanPin.length < 4 || cleanPin.length > 12) {
+        setFeedback({ type: 'error', text: `แถวที่ ${i + 1}: กรุณาระบุรหัสใหม่ 4–12 ตัวอักษร/ตัวเลข` });
+        return;
+      }
+    }
 
-    const impact = await runImpactCheck(schedForm);
+    const impact = await runImpactCheck(schedEffectiveAt, schedRows);
     if (impact && impact.hasWarnings && sysConfirm) {
       const ok = await sysConfirm(
         `คำเตือนผลกระทบต่อรายการจอง:\n\n• ${impact.warningMessages.join('\n• ')}\n\nต้องการบันทึกกำหนดการเปลี่ยนรหัสนี้ต่อหรือไม่?`
@@ -174,29 +307,45 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
 
     setSubmittingSchedule(true);
     try {
-      const url = editingScheduleId
-        ? `/api/settings/room-pin-schedules/${editingScheduleId}`
-        : '/api/settings/room-pin-schedules';
-      const method = editingScheduleId ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
-        headers: authHeaders(),
-        body: JSON.stringify({
-          room_id: Number(schedForm.room_id),
-          pin_type: schedForm.pin_type,
-          new_pin: schedForm.new_pin.trim(),
-          effective_at: schedForm.effective_at
-        })
-      });
+      let res;
+      if (editingScheduleId) {
+        const row = schedRows[0];
+        res = await fetch(`/api/settings/room-pin-schedules/${editingScheduleId}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            room_id: Number(row.room_id),
+            pin_type: row.pin_type,
+            new_pin: row.new_pin.trim(),
+            effective_at: schedEffectiveAt
+          })
+        });
+      } else {
+        res = await fetch('/api/settings/room-pin-schedules', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            effective_at: schedEffectiveAt,
+            items: schedRows.map((r) => ({
+              room_id: Number(r.room_id),
+              pin_type: r.pin_type,
+              new_pin: r.new_pin.trim()
+            }))
+          })
+        });
+      }
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        setSchedForm(prev => ({ ...prev, new_pin: '', effective_at: '' }));
-        setEditingScheduleId(null);
-        setImpactWarning(null);
+        const savedCount = schedRows.length;
+        const wasEdit = Boolean(editingScheduleId);
+        resetScheduleForm();
+        setRevealedSchedulePins({});
         await fetchSchedules();
         setFeedback({
           type: 'success',
-          text: editingScheduleId ? 'แก้ไขกำหนดการเปลี่ยนรหัสเรียบร้อยแล้ว' : 'ตั้งเวลาให้รหัสใหม่มีผลใน POS เรียบร้อยแล้ว'
+          text: wasEdit
+            ? 'แก้ไขกำหนดการเปลี่ยนรหัสเรียบร้อยแล้ว'
+            : `ตั้งเวลาให้รหัสใหม่มีผลใน POS เรียบร้อยแล้ว (${savedCount} รายการ)`
         });
       } else {
         setFeedback({ type: 'error', text: data.error || 'ไม่สามารถบันทึกกำหนดการได้' });
@@ -478,85 +627,173 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
             </p>
           </div>
 
-          <form onSubmit={handleSaveSchedule} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', alignItems: 'end' }}>
-            <div>
-              <label style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>ห้องประชุม</label>
-              <select
-                className="form-control"
-                value={schedForm.room_id}
-                disabled={Boolean(editingScheduleId)}
-                onChange={e => {
-                  const next = { ...schedForm, room_id: e.target.value };
-                  setSchedForm(next);
-                  runImpactCheck(next);
-                }}
-                style={{ height: '40px', borderRadius: '10px', width: '100%' }}
-              >
-                {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-              </select>
-            </div>
-
-            <div>
-              <label style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>ประเภทรหัส</label>
-              <select
-                className="form-control"
-                value={schedForm.pin_type}
-                onChange={e => {
-                  const next = { ...schedForm, pin_type: e.target.value };
-                  setSchedForm(next);
-                  runImpactCheck(next);
-                }}
-                style={{ height: '40px', borderRadius: '10px', width: '100%' }}
-              >
-                <option value="general">รหัสลูกค้าทั่วไป</option>
-                <option value="builtland">รหัสพนักงาน Builtland</option>
-              </select>
-            </div>
-
-            <div>
-              <label style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>รหัสใหม่</label>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="เช่น 482910"
-                value={schedForm.new_pin}
-                onChange={e => setSchedForm({ ...schedForm, new_pin: e.target.value })}
-                required
-                style={{ height: '40px', borderRadius: '10px', width: '100%' }}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="room-pin-effective-at" style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>วัน–เวลาที่มีผล (เวลาไทย)</label>
+          <form onSubmit={handleSaveSchedule} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {/* Shared Effective Date-Time Picker (once per batch) */}
+            <div style={{ maxWidth: '340px', width: '100%' }}>
+              <label htmlFor="room-pin-effective-at" style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
+                วัน–เวลาที่มีผล (เวลาไทย)
+              </label>
               <ThaiDateTimePicker
                 id="room-pin-effective-at"
-                value={schedForm.effective_at}
+                value={schedEffectiveAt}
                 onChange={(nextIso) => {
-                  const next = { ...schedForm, effective_at: nextIso };
-                  setSchedForm(next);
-                  runImpactCheck(next);
+                  setSchedEffectiveAt(nextIso);
+                  runImpactCheck(nextIso, schedRows);
                 }}
               />
             </div>
 
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="submit"
-                disabled={submittingSchedule || checkingImpact}
-                className="btn btn-primary"
-                style={{ height: '40px', padding: '0 16px', borderRadius: '10px', fontWeight: 700, cursor: 'pointer', flex: 1 }}
-              >
-                {submittingSchedule ? 'กำลังบันทึก...' : (editingScheduleId ? 'บันทึกการแก้ไข' : 'บันทึกกำหนดการ')}
-              </button>
-              {editingScheduleId && (
+            {/* Room / PIN Type / New PIN Rows */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {schedRows.map((row, idx) => {
+                const isDup = duplicateRowKeys.has(row.key);
+                return (
+                  <div
+                    key={row.key}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                      gap: '10px',
+                      alignItems: 'end',
+                      padding: '12px',
+                      borderRadius: '12px',
+                      backgroundColor: isDup ? 'rgba(239, 68, 68, 0.06)' : 'rgba(148, 163, 184, 0.06)',
+                      border: isDup ? '1px solid rgba(239, 68, 68, 0.5)' : '1px solid var(--border-color)'
+                    }}
+                  >
+                    <div>
+                      <label style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
+                        ห้องประชุม {schedRows.length > 1 ? `#${idx + 1}` : ''}
+                      </label>
+                      <select
+                        className="form-control"
+                        aria-label={`ห้องประชุมแถวที่ ${idx + 1}`}
+                        value={row.room_id}
+                        disabled={Boolean(editingScheduleId)}
+                        onChange={(e) => handleUpdateScheduleRow(row.key, { room_id: e.target.value })}
+                        style={{ height: '40px', borderRadius: '10px', width: '100%' }}
+                      >
+                        {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
+                        ประเภทรหัส
+                      </label>
+                      <select
+                        className="form-control"
+                        aria-label={`ประเภทรหัสแถวที่ ${idx + 1}`}
+                        value={row.pin_type}
+                        onChange={(e) => handleUpdateScheduleRow(row.key, { pin_type: e.target.value })}
+                        style={{ height: '40px', borderRadius: '10px', width: '100%' }}
+                      >
+                        <option value="general">รหัสลูกค้าทั่วไป</option>
+                        <option value="builtland">รหัสพนักงาน Builtland</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
+                        รหัสใหม่
+                      </label>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          className="form-control"
+                          aria-label={`รหัสใหม่แถวที่ ${idx + 1}`}
+                          placeholder="เช่น 482910"
+                          value={row.new_pin}
+                          onChange={(e) => handleUpdateScheduleRow(row.key, { new_pin: e.target.value })}
+                          required
+                          style={{ height: '40px', borderRadius: '10px', width: '100%' }}
+                        />
+                        {!editingScheduleId && schedRows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveScheduleRow(row.key)}
+                            title="ลบแถวนี้"
+                            aria-label={`ลบแถวที่ ${idx + 1}`}
+                            style={{
+                              height: '40px',
+                              width: '40px',
+                              flexShrink: 0,
+                              borderRadius: '10px',
+                              border: '1px solid rgba(239, 68, 68, 0.35)',
+                              background: 'rgba(239, 68, 68, 0.08)',
+                              color: '#dc2626',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isDup && (
+                      <div style={{ gridColumn: '1 / -1', fontSize: '0.76rem', fontWeight: 700, color: '#dc2626' }}>
+                        ⚠️ ห้องและประเภทรหัสนี้ซ้ำกับแถวอื่นในชุดเดียวกัน
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Action Row: + เพิ่มห้อง & บันทึกกำหนดการ N รายการ */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between' }}>
+              {!editingScheduleId ? (
                 <button
                   type="button"
-                  onClick={() => { setEditingScheduleId(null); setSchedForm(prev => ({ ...prev, new_pin: '', effective_at: '' })); setImpactWarning(null); }}
-                  style={{ height: '40px', padding: '0 12px', borderRadius: '10px', border: '1px solid var(--border-color)', background: 'transparent', cursor: 'pointer' }}
+                  onClick={handleAddScheduleRow}
+                  style={{
+                    height: '40px',
+                    padding: '0 14px',
+                    borderRadius: '10px',
+                    border: '1px dashed #2563eb',
+                    background: 'rgba(37, 99, 235, 0.06)',
+                    color: '#1d4ed8',
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
                 >
-                  ยกเลิก
+                  <Plus size={16} /> เพิ่มห้อง
                 </button>
+              ) : (
+                <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0369a1' }}>
+                  กำลังแก้ไขกำหนดการ #{editingScheduleId}
+                </span>
               )}
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="submit"
+                  disabled={submittingSchedule || checkingImpact || duplicateRowKeys.size > 0}
+                  className="btn btn-primary"
+                  style={{ height: '40px', padding: '0 18px', borderRadius: '10px', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  {submittingSchedule
+                    ? 'กำลังบันทึก...'
+                    : (editingScheduleId ? 'บันทึกการแก้ไข' : `บันทึกกำหนดการ ${schedRows.length} รายการ`)}
+                </button>
+                {editingScheduleId && (
+                  <button
+                    type="button"
+                    onClick={resetScheduleForm}
+                    style={{ height: '40px', padding: '0 14px', borderRadius: '10px', border: '1px solid var(--border-color)', background: 'transparent', cursor: 'pointer' }}
+                  >
+                    ยกเลิก
+                  </button>
+                )}
+              </div>
             </div>
           </form>
 
@@ -570,23 +807,36 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
               fontSize: '0.82rem',
               display: 'flex',
               flexDirection: 'column',
-              gap: '4px'
+              gap: '8px'
             }}>
               <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <AlertTriangle size={16} /> คำเตือนผลกระทบก่อนบันทึกกำหนดการ
+                <AlertTriangle size={16} /> คำเตือนผลกระทบก่อนบันทึกกำหนดการ (แยกตามห้อง)
               </div>
-              {impactWarning.warningMessages.map((msg, idx) => (
-                <div key={idx}>• {msg}</div>
-              ))}
+              {Array.isArray(impactWarning.byRoom) && impactWarning.byRoom.some((r) => r.hasWarnings)
+                ? impactWarning.byRoom.filter((r) => r.hasWarnings).map((roomWarn, idx) => (
+                    <div key={`${roomWarn.room_id}-${roomWarn.pin_type}-${idx}`} style={{ paddingLeft: '8px', borderLeft: '3px solid rgba(245, 158, 11, 0.65)' }}>
+                      <div style={{ fontWeight: 700 }}>
+                        {roomWarn.room_name} ({roomWarn.pin_type === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป'})
+                      </div>
+                      {roomWarn.warningMessages.map((msg, mIdx) => (
+                        <div key={mIdx}>• {msg}</div>
+                      ))}
+                    </div>
+                  ))
+                : impactWarning.warningMessages.map((msg, idx) => (
+                    <div key={idx}>• {msg}</div>
+                  ))}
             </div>
           )}
 
-          {/* Schedules Table */}
+          {/* Schedules Table (Separate columns: ห้องประชุม, ประเภทรหัส, รหัสใหม่) */}
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ backgroundColor: 'rgba(148, 163, 184, 0.08)', borderBottom: '1px solid var(--border-color)' }}>
-                  <th style={{ textAlign: 'left', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>ห้อง / ประเภท</th>
+                  <th style={{ textAlign: 'left', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>ห้องประชุม</th>
+                  <th style={{ textAlign: 'left', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>ประเภทรหัส</th>
+                  <th style={{ textAlign: 'center', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>รหัสใหม่</th>
                   <th style={{ textAlign: 'left', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>เวลาที่กำหนด</th>
                   <th style={{ textAlign: 'left', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>เวลาดำเนินการจริง</th>
                   <th style={{ textAlign: 'center', padding: '10px 12px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>สถานะ POS</th>
@@ -597,65 +847,92 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
               <tbody>
                 {schedules.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ padding: '18px', textAlign: 'center', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                    <td colSpan={8} style={{ padding: '18px', textAlign: 'center', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                       ยังไม่มีกำหนดการเปลี่ยนรหัสเข้าห้อง
                     </td>
                   </tr>
-                ) : schedules.map(sched => (
-                  <tr key={sched.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                    <td style={{ padding: '10px 12px', fontSize: '0.84rem' }}>
-                      <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{sched.room_name}</div>
-                      <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                ) : schedules.map(sched => {
+                  const revealedPin = revealedSchedulePins[sched.id];
+                  const isRevealed = revealedPin !== undefined;
+                  return (
+                    <tr key={sched.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                      <td style={{ padding: '10px 12px', fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                        {sched.room_name}
+                      </td>
+                      <td style={{ padding: '10px 12px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                         {sched.pin_type === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป'}
-                      </div>
-                    </td>
-                    <td style={{ padding: '10px 12px', fontSize: '0.82rem', color: 'var(--text-main)' }}>
-                      {formatBkkLocal(sched.effective_at)}
-                    </td>
-                    <td style={{ padding: '10px 12px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                      {sched.applied_at ? formatBkkLocal(sched.applied_at) : '-'}
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                      {renderStatusBadge(sched.status)}
-                      {sched.error_message && (
-                        <div style={{ fontSize: '0.72rem', color: '#dc2626', marginTop: '3px' }}>{sched.error_message}</div>
-                      )}
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      {renderNotifBadge(sched)}
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'right' }}>
-                      {sched.status === 'pending' && (
-                        <div style={{ display: 'inline-flex', gap: '6px' }}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingScheduleId(sched.id);
-                              const nextForm = {
-                                room_id: String(sched.room_id),
-                                pin_type: sched.pin_type || 'general',
-                                new_pin: sched.new_pin || '',
-                                effective_at: String(sched.effective_at || '').replace(' ', 'T').slice(0, 16)
-                              };
-                              setSchedForm(nextForm);
-                              runImpactCheck(nextForm);
-                            }}
-                            style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'transparent', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
-                          >
-                            แก้ไข
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleCancelSchedule(sched)}
-                            style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: 'none', background: 'rgba(239, 68, 68, 0.12)', color: '#dc2626', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                          >
-                            <XCircle size={13} /> ยกเลิก
-                          </button>
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <span style={{ fontFamily: 'monospace', fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                            {isRevealed ? revealedPin : '••••••'}
+                          </span>
+                          {isAdminUser && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRevealSchedulePin(sched.id)}
+                              disabled={loadingRevealId === sched.id}
+                              title={isRevealed ? 'ซ่อนรหัสใหม่' : 'เปิดดูรหัสใหม่'}
+                              aria-label={isRevealed ? `ซ่อนรหัสใหม่กำหนดการ ${sched.id}` : `เปิดดูรหัสใหม่กำหนดการ ${sched.id}`}
+                              style={{
+                                height: '26px',
+                                padding: '0 7px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--border-color)',
+                                background: 'transparent',
+                                color: 'var(--text-muted)',
+                                fontSize: '0.7rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '3px'
+                              }}
+                            >
+                              {isRevealed ? <EyeOff size={12} /> : <Eye size={12} />}
+                              {loadingRevealId === sched.id ? '...' : (isRevealed ? 'ซ่อน' : 'ดู')}
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td style={{ padding: '10px 12px', fontSize: '0.82rem', color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
+                        {formatBkkLocal(sched.effective_at)}
+                      </td>
+                      <td style={{ padding: '10px 12px', fontSize: '0.82rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                        {sched.applied_at ? formatBkkLocal(sched.applied_at) : '-'}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                        {renderStatusBadge(sched.status)}
+                        {sched.error_message && (
+                          <div style={{ fontSize: '0.72rem', color: '#dc2626', marginTop: '3px' }}>{sched.error_message}</div>
+                        )}
+                      </td>
+                      <td style={{ padding: '10px 12px' }}>
+                        {renderNotifBadge(sched)}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right' }}>
+                        {sched.status === 'pending' && (
+                          <div style={{ display: 'inline-flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditSchedule(sched)}
+                              style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'transparent', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              แก้ไข
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelSchedule(sched)}
+                              style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: 'none', background: 'rgba(239, 68, 68, 0.12)', color: '#dc2626', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                            >
+                              <XCircle size={13} /> ยกเลิก
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

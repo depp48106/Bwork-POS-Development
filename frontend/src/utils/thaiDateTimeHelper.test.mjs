@@ -31,7 +31,11 @@ test('ThaiDateTimePicker & Asia/Bangkok 24h formatting/payload tests', async (t)
 
       // 2) Trigger displays Buddhist Era date on top + 24h time on bottom (no AM/PM)
       const split = formatBangkokThaiDateTimeSplit(payload);
-      assert.deepEqual(split, { dateLabel: '30/11/2569', timeLabel: c.expectedTime });
+      assert.deepEqual(split, {
+        dateLabel: '30/11/2569',
+        shortDateLabel: '30 พ.ย. 2569',
+        timeLabel: c.expectedTime
+      });
       assert.ok(!/AM|PM/i.test(split.timeLabel));
 
       // 3) Backend normalizes Asia/Bangkok wall-clock string to YYYY-MM-DDTHH:MM:SS
@@ -69,10 +73,16 @@ test('ThaiDateTimePicker & Asia/Bangkok 24h formatting/payload tests', async (t)
     assert.equal(bkkNow.dateTimeIso, '2026-11-30T13:36');
   });
 
-  await t.test('3. RoomPinSettings.jsx no longer uses native datetime-local and uses ThaiDateTimePicker + Thai B.E. table formatting', () => {
+  await t.test('3. RoomPinSettings.jsx & ThaiDateTimePicker.jsx use two-row labeled trigger, single ตกลง button, multi-room batch & separate columns', () => {
     const src = fs.readFileSync(path.join(FRONTEND_SRC, 'components', 'RoomPinSettings.jsx'), 'utf8');
+    const pickerSrc = fs.readFileSync(path.join(FRONTEND_SRC, 'components', 'ThaiDateTimePicker.jsx'), 'utf8');
     assert.ok(!src.includes('type="datetime-local"'), 'RoomPinSettings.jsx must not use native datetime-local');
     assert.match(src, /<ThaiDateTimePicker/);
     assert.match(src, /formatBangkokThaiDateTime/);
+    assert.match(src, /เพิ่มห้อง/);
+    assert.match(src, /บันทึกกำหนดการ \$\{schedRows\.length\} รายการ/);
+    assert.match(pickerSrc, /วันที่มีผล/);
+    assert.match(pickerSrc, /เวลาไทย/);
+    assert.ok(!pickerSrc.includes('วันนี้ / ตอนนี้'), 'Picker footer must have only the single ตกลง button');
   });
 });

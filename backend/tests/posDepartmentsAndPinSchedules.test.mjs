@@ -15,18 +15,25 @@ import {
 import {
   resolveEffectiveRoomPinForBooking,
   checkPinScheduleImpact,
+  checkPinScheduleImpactBatch,
+  listRoomPinSchedules,
+  getRoomPinScheduleSecret,
   createRoomPinSchedule,
+  createRoomPinScheduleBatch,
   updateRoomPinSchedule,
   cancelRoomPinSchedule,
   processDueRoomPinSchedules,
   retryRoomPinScheduleNotification
 } from '../roomPinSchedules.mjs';
-import { buildPinActivationNotificationText } from '../staffLineGroup.mjs';
+import {
+  buildPinActivationNotificationText,
+  buildPinActivationBatchNotificationText
+} from '../staffLineGroup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
 
-function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settings = {}, staffGroup = null } = {}) {
+function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settings = {}, staffGroup = null, failOnInsertCount = 0 } = {}) {
   const settingsMap = new Map(Object.entries(settings));
   const roomsList = rooms.map(r => ({ ...r }));
   const bookingsList = bookings.map(b => ({ ...b }));
@@ -34,6 +41,7 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
   const schedules = [];
   let schedSeq = 1;
   let roomUpdateCount = 0;
+  let insertAttempts = 0;
 
   return {
     _debug: {
@@ -53,6 +61,7 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
         },
         async run() {
           if (n.startsWith('CREATE TABLE IF NOT EXISTS')) return { meta: { changes: 0 } };
+          if (n.startsWith('ALTER TABLE room_pin_schedules ADD COLUMN batch_id')) return { meta: { changes: 0 } };
 
           if (n.startsWith("INSERT INTO settings (key, value) VALUES ('internal_departments'")) {
             settingsMap.set('internal_departments', this.args[0]);
@@ -60,10 +69,15 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
           }
 
           if (n.startsWith('INSERT INTO room_pin_schedules')) {
-            const [room_id, room_name, pin_type, new_pin, effective_at, created_by, created_at, updated_at] = this.args;
+            insertAttempts++;
+            if (failOnInsertCount > 0 && insertAttempts === failOnInsertCount) {
+              throw new Error('Simulated DB error mid-batch');
+            }
+            const [batch_id, room_id, room_name, pin_type, new_pin, effective_at, created_by, created_at, updated_at] = this.args;
             const id = schedSeq++;
             schedules.push({
               id,
+              batch_id,
               room_id,
               room_name,
               pin_type,
@@ -80,6 +94,16 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
               updated_at
             });
             return { meta: { changes: 1, last_row_id: id } };
+          }
+
+          if (n.startsWith('DELETE FROM room_pin_schedules WHERE id = ?')) {
+            const [id] = this.args;
+            const idx = schedules.findIndex(s => s.id === id);
+            if (idx >= 0) {
+              schedules.splice(idx, 1);
+              return { meta: { changes: 1 } };
+            }
+            return { meta: { changes: 0 } };
           }
 
           if (n.startsWith('UPDATE room_pin_schedules SET new_pin = ?')) {
@@ -129,6 +153,15 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
             row.status = 'failed';
             row.applied_at = applied_at;
             row.error_message = error_message;
+            row.updated_at = updated_at;
+            return { meta: { changes: 1 } };
+          }
+
+          if (n.startsWith("UPDATE room_pin_schedules SET notification_status = 'sending'")) {
+            const [updated_at, id] = this.args;
+            const row = schedules.find(s => s.id === id && s.notification_status === 'not_sent');
+            if (!row) return { meta: { changes: 0 } };
+            row.notification_status = 'sending';
             row.updated_at = updated_at;
             return { meta: { changes: 1 } };
           }
@@ -190,6 +223,10 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
             const r = roomsList.find(x => x.id === this.args[0]);
             return r ? { id: r.id, name: r.name } : null;
           }
+          if (n.startsWith('SELECT id, new_pin FROM room_pin_schedules WHERE id = ?')) {
+            const s = schedules.find(x => x.id === this.args[0]);
+            return s ? { id: s.id, new_pin: s.new_pin } : null;
+          }
           if (n.startsWith('SELECT * FROM room_pin_schedules WHERE id = ?')) {
             const s = schedules.find(x => x.id === this.args[0]);
             return s ? { ...s } : null;
@@ -218,6 +255,14 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
               if (name && name !== '-') counts.set(name, (counts.get(name) || 0) + 1);
             }
             return { results: Array.from(counts.entries()).map(([dept_name, cnt]) => ({ dept_name, cnt })) };
+          }
+          if (n.startsWith('SELECT * FROM room_pin_schedules ORDER BY')) {
+            return { results: schedules.map(s => ({ ...s })) };
+          }
+          if (n.startsWith('SELECT * FROM room_pin_schedules WHERE batch_id = ?')) {
+            const [batchId] = this.args;
+            const rows = schedules.filter(s => s.batch_id === batchId).sort((a, b) => a.id - b.id);
+            return { results: rows.map(s => ({ ...s })) };
           }
           if (n.startsWith('SELECT * FROM room_pin_schedules WHERE status = \'pending\' AND effective_at <= ?')) {
             const [nowBkk] = this.args;
@@ -443,11 +488,177 @@ test('Part 3 & 4: Scheduled Room PINs (Before/On-Time/Cancel/Idempotent/Impact W
     assert.equal(db._debug.getRoomUpdateCount(), 1, 'Retry LINE must NOT re-update room PIN');
     assert.equal(pushPayloads.length, 1);
     const sentText = pushPayloads[0].messages[0].text;
-    assert.equal(sentText, 'ห้อง Mars (301) · รหัสใหม่มีผลใน POS แล้ว เวลา 18:30 น.');
-    assert.ok(!sentText.includes('777888'), 'LINE notification must NEVER contain PIN digits');
+    assert.equal(
+      sentText,
+      'เปลี่ยนรหัสผ่านห้องประชุมใน POS แล้ว\n\nMars (301) · รหัสใหม่ 777888\nรหัสลูกค้าทั่วไป · ดำเนินการ 01/12/2569 เวลา 18:30 น.'
+    );
     assert.equal(
       buildPinActivationNotificationText({ roomName: 'Mars (301)', effectiveTimeLabel: '18:30', pinApplied: false }),
       'ห้อง Mars (301) · อัปเดตรหัสใหม่ใน POS ไม่สำเร็จ เวลา 18:30 น.'
     );
+  });
+
+  await t.test('3.3 Multi-room batch: two PIN types in same room, duplicate rejection, atomic rollback, masked list & Admin reveal', async () => {
+    const db = createFullMockD1({
+      rooms: [
+        { id: 300, name: 'Jupiter (300)', pin_code: '111111', builtland_pin_code: '222222' },
+        { id: 304, name: 'Venus (304)', pin_code: '333333', builtland_pin_code: '444444' }
+      ],
+      settings: { line_channel_access_token: 'mock-token' },
+      staffGroup: { status: 'linked', confirmed_group_id: 'C_STAFF_GRP', confirmed_group_name: 'กลุ่มพนักงาน Bwork' }
+    });
+    const tCreate = Date.parse('2026-11-30T10:00:00+07:00');
+
+    // Duplicate (room_id, pin_type) within same batch MUST be rejected with 0 rows created
+    const dupRes = await createRoomPinScheduleBatch(db, {
+      effectiveAt: '2026-11-30T18:30',
+      createdBy: 'admin',
+      items: [
+        { room_id: 300, pin_type: 'general', new_pin: '551122' },
+        { room_id: 300, pin_type: 'general', new_pin: '663344' }
+      ]
+    }, { nowMs: tCreate });
+    assert.equal(dupRes.ok, false);
+    assert.equal(dupRes.status, 400);
+    assert.equal(db._debug.schedules.length, 0);
+
+    // Atomic rollback if DB fails mid-batch -> 0 partial rows left behind
+    const failDb = createFullMockD1({
+      rooms: [
+        { id: 300, name: 'Jupiter (300)', pin_code: '111111', builtland_pin_code: '222222' },
+        { id: 304, name: 'Venus (304)', pin_code: '333333', builtland_pin_code: '444444' }
+      ],
+      failOnInsertCount: 2
+    });
+    const rollbackRes = await createRoomPinScheduleBatch(failDb, {
+      effectiveAt: '2026-11-30T18:30',
+      createdBy: 'admin',
+      items: [
+        { room_id: 300, pin_type: 'general', new_pin: '551122' },
+        { room_id: 304, pin_type: 'builtland', new_pin: '663344' }
+      ]
+    }, { nowMs: tCreate });
+    assert.equal(rollbackRes.ok, false);
+    assert.equal(failDb._debug.schedules.length, 0, 'Failed batch must roll back and leave zero partial rows');
+
+    // Same room with TWO different PIN types (general + builtland) + second room -> succeeds as 1 batch
+    const batchRes = await createRoomPinScheduleBatch(db, {
+      effectiveAt: '2026-11-30T18:30',
+      createdBy: 'admin',
+      items: [
+        { room_id: 300, pin_type: 'general', new_pin: '812345' },
+        { room_id: 300, pin_type: 'builtland', new_pin: '823456' },
+        { room_id: 304, pin_type: 'builtland', new_pin: '834567' }
+      ]
+    }, { nowMs: tCreate });
+    assert.equal(batchRes.ok, true);
+    assert.equal(batchRes.count, 3);
+    assert.ok(batchRes.batch_id);
+
+    // List endpoint masks new_pin (null) and sets has_new_pin = true; reveal endpoint returns real PIN
+    const listed = await listRoomPinSchedules(db);
+    assert.equal(listed.length, 3);
+    for (const row of listed) {
+      assert.equal(row.new_pin, null, 'listRoomPinSchedules must mask new_pin by default');
+      assert.equal(row.has_new_pin, true);
+    }
+    const revealed = await getRoomPinScheduleSecret(db, listed[0].id);
+    assert.equal(revealed.ok, true);
+    assert.equal(revealed.new_pin, '812345');
+
+    // Verify worker.js enforces isStrictAdminUser on /pin reveal endpoint
+    const workerSrc = fs.readFileSync(path.join(ROOT, 'backend', 'worker.js'), 'utf8');
+    assert.ok(workerSrc.includes('pinRevealMatch') && workerSrc.includes('getRoomPinScheduleSecret'));
+    assert.match(workerSrc, /isStrictAdminUser\(auth\.user\)/);
+  });
+
+  await t.test('3.4 Batch LINE summary: full success (1 message), partial failure (no PIN for failed row), cron re-run dedup, and LINE retry', async () => {
+    const db = createFullMockD1({
+      rooms: [
+        { id: 300, name: 'Jupiter (300)', pin_code: '111111', builtland_pin_code: '222222' },
+        { id: 304, name: 'Venus (304)', pin_code: '333333', builtland_pin_code: '444444' }
+      ],
+      settings: { line_channel_access_token: 'mock-token' },
+      staffGroup: { status: 'linked', confirmed_group_id: 'C_STAFF_GRP', confirmed_group_name: 'กลุ่มพนักงาน Bwork' }
+    });
+    const env = { DB: db };
+    const tCreate = Date.parse('2026-11-30T10:00:00+07:00');
+
+    // Batch 1: Full success (Jupiter general + Venus builtland)
+    await createRoomPinScheduleBatch(db, {
+      effectiveAt: '2026-11-30T18:30',
+      createdBy: 'admin',
+      items: [
+        { room_id: 300, pin_type: 'general', new_pin: '741852' },
+        { room_id: 304, pin_type: 'builtland', new_pin: '963258' }
+      ]
+    }, { nowMs: tCreate });
+
+    const pushes = [];
+    const runFull = await processDueRoomPinSchedules(env, {
+      nowMs: Date.parse('2026-11-30T18:30:00+07:00'),
+      fetchImpl: async (url, init) => {
+        pushes.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+    });
+    assert.equal(runFull.applied, 2);
+    assert.equal(runFull.failed, 0);
+    assert.equal(pushes.length, 1, 'Batch of 2 rooms must send ONE summary LINE message');
+    assert.equal(
+      pushes[0].messages[0].text,
+      'เปลี่ยนรหัสผ่านห้องประชุมใน POS แล้ว\n\n' +
+      'Jupiter (300) · รหัสใหม่ 741852\n' +
+      'รหัสลูกค้าทั่วไป · ดำเนินการ 30/11/2569 เวลา 18:30 น.\n\n' +
+      'Venus (304) · รหัสใหม่ 963258\n' +
+      'รหัสพนักงาน Builtland · ดำเนินการ 30/11/2569 เวลา 18:30 น.'
+    );
+
+    // Cron re-run -> 0 new LINE messages, 0 new room updates
+    const runDup = await processDueRoomPinSchedules(env, {
+      nowMs: Date.parse('2026-11-30T18:31:00+07:00'),
+      fetchImpl: async (url, init) => {
+        pushes.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+    });
+    assert.equal(runDup.scanned, 0);
+    assert.equal(pushes.length, 1);
+
+    // Batch 2: Partial failure (Jupiter succeeds, Venus removed from rooms before cron -> fails!)
+    const partialBatch = await createRoomPinScheduleBatch(db, {
+      effectiveAt: '2026-11-30T19:00',
+      createdBy: 'admin',
+      items: [
+        { room_id: 300, pin_type: 'general', new_pin: '550011' },
+        { room_id: 304, pin_type: 'builtland', new_pin: 'SECRET99' }
+      ]
+    }, { nowMs: tCreate });
+    // Simulate room 304 missing when cron executes so row 2 fails
+    db._debug.rooms.splice(1, 1);
+
+    const runPartial = await processDueRoomPinSchedules(env, {
+      nowMs: Date.parse('2026-11-30T19:00:00+07:00'),
+      fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({ message: 'LINE down' }) })
+    });
+    assert.equal(runPartial.applied, 1);
+    assert.equal(runPartial.failed, 1);
+    const updatesBeforeRetry = db._debug.getRoomUpdateCount();
+
+    // Retry LINE notification for partial batch -> sends ONE summary, includes applied PIN, hides failed PIN, never re-updates rooms!
+    const retryPartial = await retryRoomPinScheduleNotification(env, partialBatch.schedules[0].id, {
+      nowMs: Date.parse('2026-11-30T19:01:00+07:00'),
+      fetchImpl: async (url, init) => {
+        pushes.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+    });
+    assert.equal(retryPartial.ok, true);
+    assert.equal(db._debug.getRoomUpdateCount(), updatesBeforeRetry, 'LINE retry must NOT re-update room PIN');
+    const partialMsg = pushes[1].messages[0].text;
+    assert.ok(partialMsg.includes('Jupiter (300) · รหัสใหม่ 550011'));
+    assert.ok(partialMsg.includes('Venus (304) · อัปเดตไม่สำเร็จ'));
+    assert.ok(partialMsg.includes('รหัสพนักงาน Builtland · ดำเนินการ 30/11/2569 เวลา 19:00 น.'));
+    assert.ok(!partialMsg.includes('SECRET99'), 'Failed row must NEVER reveal its PIN in LINE message');
   });
 });

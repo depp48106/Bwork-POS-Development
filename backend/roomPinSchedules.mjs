@@ -4,7 +4,7 @@
 //   advance booking PIN selection by booking start_time, idempotent chronological cron execution,
 //   and independent LINE staff-group notification with retry (never re-applying PIN).
 
-import { sendStaffLinePinActivationNotification } from './staffLineGroup.mjs';
+import { sendStaffLinePinBatchNotification } from './staffLineGroup.mjs';
 
 export function getBangkokNowLocalIso(nowMs = Date.now()) {
   const bkk = new Date(nowMs + 7 * 60 * 60 * 1000);
@@ -32,10 +32,20 @@ export function normalizePinType(raw) {
   return v === 'builtland' ? 'builtland' : 'general';
 }
 
+export function maskRoomPinScheduleRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    new_pin: null,
+    has_new_pin: Boolean(row.new_pin && String(row.new_pin).trim())
+  };
+}
+
 export async function ensureRoomPinScheduleTable(db) {
   await db.prepare(`
     CREATE TABLE IF NOT EXISTS room_pin_schedules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id TEXT,
       room_id INTEGER NOT NULL,
       room_name TEXT NOT NULL,
       pin_type TEXT NOT NULL DEFAULT 'general',
@@ -52,6 +62,11 @@ export async function ensureRoomPinScheduleTable(db) {
       updated_at TEXT NOT NULL
     )
   `).run();
+  try {
+    await db.prepare('ALTER TABLE room_pin_schedules ADD COLUMN batch_id TEXT').run();
+  } catch (_) {
+    // Column already exists or handled by migration 021
+  }
 }
 
 /**
@@ -166,6 +181,48 @@ export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', 
   };
 }
 
+export async function checkPinScheduleImpactBatch(db, { items = [], effectiveAt }) {
+  const normEff = normalizeBangkokEffectiveAt(effectiveAt);
+  if (!normEff || !Array.isArray(items) || items.length === 0) {
+    return { hasWarnings: false, byRoom: [], warningMessages: [] };
+  }
+
+  const byRoom = [];
+  const warningMessages = [];
+  const seen = new Set();
+
+  for (const rawItem of items) {
+    const roomId = Number(rawItem?.room_id ?? rawItem?.roomId);
+    const pinType = normalizePinType(rawItem?.pin_type ?? rawItem?.pinType);
+    if (!roomId) continue;
+    const dedupKey = `${roomId}:${pinType}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    const room = await db.prepare('SELECT id, name FROM rooms WHERE id = ?').bind(roomId).first();
+    const roomName = room?.name || `ห้อง #${roomId}`;
+    const impact = await checkPinScheduleImpact(db, { roomId, pinType, effectiveAt: normEff });
+    byRoom.push({
+      room_id: roomId,
+      room_name: roomName,
+      pin_type: pinType,
+      ...impact
+    });
+    if (impact.hasWarnings) {
+      const typeLabel = pinType === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป';
+      for (const msg of impact.warningMessages) {
+        warningMessages.push(`${roomName} (${typeLabel}): ${msg}`);
+      }
+    }
+  }
+
+  return {
+    hasWarnings: warningMessages.length > 0,
+    byRoom,
+    warningMessages
+  };
+}
+
 export async function listRoomPinSchedules(db) {
   await ensureRoomPinScheduleTable(db);
   const res = await db.prepare(`
@@ -176,46 +233,169 @@ export async function listRoomPinSchedules(db) {
       id DESC
     LIMIT 100
   `).all();
-  return res?.results || [];
+  return (res?.results || []).map(maskRoomPinScheduleRow);
 }
 
-export async function createRoomPinSchedule(db, { roomId, pinType = 'general', newPin, effectiveAt, createdBy }, options = {}) {
+/**
+ * Server-side Admin-only PIN reveal for a single schedule row.
+ * Caller MUST enforce authenticateUser + isStrictAdminUser before invoking.
+ */
+export async function getRoomPinScheduleSecret(db, scheduleId) {
+  await ensureRoomPinScheduleTable(db);
+  const row = await db.prepare('SELECT id, new_pin FROM room_pin_schedules WHERE id = ?').bind(scheduleId).first();
+  if (!row) return { ok: false, status: 404, error: 'ไม่พบกำหนดการเปลี่ยนรหัส' };
+  return {
+    ok: true,
+    status: 200,
+    id: row.id,
+    new_pin: row.new_pin
+  };
+}
+
+/**
+ * Atomically creates a batch of one or more scheduled room PIN activations sharing one effective_at.
+ * - Validates ALL rows before writing anything.
+ * - Rejects duplicate (room_id, pin_type) within the same batch.
+ * - Uses D1 db.batch() transaction when available, or explicit rollback on error so partial rows are never left behind.
+ */
+export async function createRoomPinScheduleBatch(db, { effectiveAt, items = [], createdBy }, options = {}) {
   await ensureRoomPinScheduleTable(db);
   const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
   const nowBkk = getBangkokNowLocalIso(nowMs);
   const normEff = normalizeBangkokEffectiveAt(effectiveAt);
-  const cleanPin = String(newPin || '').trim();
-  const pType = normalizePinType(pinType);
 
-  if (!roomId) return { ok: false, status: 400, error: 'กรุณาเลือกห้องประชุม' };
-  if (!cleanPin || cleanPin.length < 4 || cleanPin.length > 12) {
-    return { ok: false, status: 400, error: 'กรุณาระบุรหัสใหม่ให้ถูกต้อง (4–12 ตัวอักษร/ตัวเลข)' };
-  }
   if (!normEff) {
     return { ok: false, status: 400, error: 'รูปแบบวันและเวลาที่มีผลไม่ถูกต้อง (ต้องเป็น YYYY-MM-DDTHH:MM)' };
   }
   if (normEff <= nowBkk) {
     return { ok: false, status: 400, error: 'กรุณาตั้งวันและเวลาที่มีผลเป็นเวลาในอนาคตตามเวลาไทย' };
   }
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, status: 400, error: 'กรุณาเพิ่มอย่างน้อย 1 ห้องสำหรับกำหนดการเปลี่ยนรหัส' };
+  }
 
-  const room = await db.prepare('SELECT id, name FROM rooms WHERE id = ?').bind(roomId).first();
-  if (!room) return { ok: false, status: 404, error: 'ไม่พบห้องประชุมที่เลือก' };
+  const validatedRows = [];
+  const seenPairs = new Set();
 
-  const impact = await checkPinScheduleImpact(db, { roomId: room.id, pinType: pType, effectiveAt: normEff });
+  for (let i = 0; i < items.length; i++) {
+    const raw = items[i] || {};
+    const roomId = Number(raw.room_id ?? raw.roomId);
+    const pType = normalizePinType(raw.pin_type ?? raw.pinType);
+    const cleanPin = String(raw.new_pin ?? raw.newPin ?? '').trim();
 
-  const ins = await db.prepare(`
-    INSERT INTO room_pin_schedules
-      (room_id, room_name, pin_type, new_pin, effective_at, status, notification_status, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
-  `).bind(room.id, room.name, pType, cleanPin, normEff, String(createdBy || 'admin'), nowBkk, nowBkk).run();
+    if (!roomId) {
+      return { ok: false, status: 400, error: `แถวที่ ${i + 1}: กรุณาเลือกห้องประชุม` };
+    }
+    if (!cleanPin || cleanPin.length < 4 || cleanPin.length > 12) {
+      return { ok: false, status: 400, error: `แถวที่ ${i + 1}: กรุณาระบุรหัสใหม่ให้ถูกต้อง (4–12 ตัวอักษร/ตัวเลข)` };
+    }
 
-  const id = ins?.meta?.last_row_id || ins?.lastRowId;
-  const created = await db.prepare('SELECT * FROM room_pin_schedules WHERE id = ?').bind(id).first();
+    const pairKey = `${roomId}:${pType}`;
+    if (seenPairs.has(pairKey)) {
+      const typeLabel = pType === 'builtland' ? 'พนักงาน Builtland' : 'ลูกค้าทั่วไป';
+      return { ok: false, status: 400, error: `พบห้องและประเภทรหัสซ้ำในชุดเดียวกัน (${typeLabel}) กรุณาตรวจสอบอีกครั้ง` };
+    }
+    seenPairs.add(pairKey);
+
+    const room = await db.prepare('SELECT id, name FROM rooms WHERE id = ?').bind(roomId).first();
+    if (!room) {
+      return { ok: false, status: 404, error: `แถวที่ ${i + 1}: ไม่พบห้องประชุมที่เลือก` };
+    }
+
+    validatedRows.push({
+      roomId: room.id,
+      roomName: room.name,
+      pinType: pType,
+      newPin: cleanPin
+    });
+  }
+
+  const batchId = validatedRows.length > 1
+    ? `batch_${(typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().replace(/-/g, '').slice(0, 12) : `${nowMs}_${Math.random().toString(36).slice(2, 8)}`)}`
+    : null;
+
+  const creator = String(createdBy || 'admin');
+  const insertedIds = [];
+
+  try {
+    if (typeof db.batch === 'function' && validatedRows.length > 1) {
+      const stmts = validatedRows.map((row) =>
+        db.prepare(`
+          INSERT INTO room_pin_schedules
+            (batch_id, room_id, room_name, pin_type, new_pin, effective_at, status, notification_status, created_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
+        `).bind(batchId, row.roomId, row.roomName, row.pinType, row.newPin, normEff, creator, nowBkk, nowBkk)
+      );
+      const batchRes = await db.batch(stmts);
+      for (const r of batchRes || []) {
+        const id = r?.meta?.last_row_id || r?.lastRowId;
+        if (id) insertedIds.push(id);
+      }
+    } else {
+      for (const row of validatedRows) {
+        const ins = await db.prepare(`
+          INSERT INTO room_pin_schedules
+            (batch_id, room_id, room_name, pin_type, new_pin, effective_at, status, notification_status, created_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
+        `).bind(batchId, row.roomId, row.roomName, row.pinType, row.newPin, normEff, creator, nowBkk, nowBkk).run();
+        const id = ins?.meta?.last_row_id || ins?.lastRowId;
+        if (id) insertedIds.push(id);
+      }
+    }
+  } catch (err) {
+    // Roll back any partially inserted rows so a failed batch never leaves partial records
+    for (const id of insertedIds) {
+      try {
+        await db.prepare('DELETE FROM room_pin_schedules WHERE id = ?').bind(id).run();
+      } catch (_) {}
+    }
+    return { ok: false, status: 500, error: 'ไม่สามารถบันทึกชุดกำหนดการเปลี่ยนรหัสได้ กรุณาลองใหม่อีกครั้ง' };
+  }
+
+  const createdSchedules = [];
+  for (const id of insertedIds) {
+    const row = await db.prepare('SELECT * FROM room_pin_schedules WHERE id = ?').bind(id).first();
+    if (row) createdSchedules.push(row);
+  }
+
+  const impact = await checkPinScheduleImpactBatch(db, {
+    effectiveAt: normEff,
+    items: validatedRows.map((r) => ({ room_id: r.roomId, pin_type: r.pinType }))
+  });
+
   return {
     ok: true,
     status: 200,
-    schedule: created,
+    batch_id: batchId,
+    count: createdSchedules.length,
+    schedules: createdSchedules.map(maskRoomPinScheduleRow),
+    schedule: createdSchedules[0] || null,
     impact
+  };
+}
+
+export async function createRoomPinSchedule(db, { roomId, pinType = 'general', newPin, effectiveAt, createdBy }, options = {}) {
+  const res = await createRoomPinScheduleBatch(
+    db,
+    {
+      effectiveAt,
+      createdBy,
+      items: [{ room_id: roomId, pin_type: pinType, new_pin: newPin }]
+    },
+    options
+  );
+  if (!res.ok) return res;
+  const singleImpact = res.impact?.byRoom?.[0] || { hasWarnings: false, spanningBookings: [], alreadySentBookings: [], warningMessages: [] };
+  return {
+    ok: true,
+    status: 200,
+    schedule: res.schedule,
+    impact: {
+      hasWarnings: singleImpact.hasWarnings,
+      spanningBookings: singleImpact.spanningBookings || [],
+      alreadySentBookings: singleImpact.alreadySentBookings || [],
+      warningMessages: singleImpact.warningMessages || []
+    }
   };
 }
 
@@ -303,7 +483,9 @@ export async function processDueRoomPinSchedules(env, options = {}) {
   let applied = 0;
   let failed = 0;
   let skipped = 0;
-  const results = [];
+  const executedMap = new Map();
+  const groupKeys = [];
+  const seenGroupKeys = new Set();
 
   for (const sched of dueList) {
     // Atomic claim so overlapping/re-run cron ticks never execute twice or out of order
@@ -371,45 +553,104 @@ export async function processDueRoomPinSchedules(env, options = {}) {
       `).bind(nowBkk, pinErr, nowBkk, sched.id).run();
     }
 
-    // Send LINE staff group alert independently of PIN update success
-    const effectiveTimeLabel = formatBangkokHHMM(sched.effective_at);
-    const notif = await sendStaffLinePinActivationNotification(
+    const updatedSched = {
+      ...sched,
+      status: pinApplied ? 'applied' : 'failed',
+      applied_at: nowBkk,
+      error_message: pinErr
+    };
+    executedMap.set(sched.id, updatedSched);
+
+    const gKey = sched.batch_id ? `batch:${sched.batch_id}` : `single:${sched.id}`;
+    if (!seenGroupKeys.has(gKey)) {
+      seenGroupKeys.add(gKey);
+      groupKeys.push({ key: gKey, batchId: sched.batch_id || null, singleId: sched.id });
+    }
+  }
+
+  // Send ONE summary LINE message per completed batch (or per legacy single schedule)
+  const results = [];
+  for (const grp of groupKeys) {
+    let groupRows = [];
+    if (grp.batchId) {
+      const batchAllRes = await env.DB.prepare(`
+        SELECT * FROM room_pin_schedules
+        WHERE batch_id = ?
+        ORDER BY id ASC
+      `).bind(grp.batchId).all();
+      const allInBatch = batchAllRes?.results || [];
+      // Wait until every row in the batch has finished executing (no pending/processing left)
+      const stillInFlight = allInBatch.some((r) => r.status === 'pending' || r.status === 'processing');
+      if (stillInFlight) {
+        continue;
+      }
+      groupRows = allInBatch.filter((r) => r.status === 'applied' || r.status === 'failed');
+    } else {
+      const single = executedMap.get(grp.singleId);
+      if (single) groupRows = [single];
+    }
+
+    if (groupRows.length === 0) continue;
+
+    // Atomic notification claim per row (prevents duplicate LINE messages on cron re-runs)
+    const claimedIds = [];
+    for (const r of groupRows) {
+      if (r.notification_status === 'sent' || r.notification_status === 'sending') continue;
+      const claimNotif = await env.DB.prepare(`
+        UPDATE room_pin_schedules
+        SET notification_status = 'sending', updated_at = ?
+        WHERE id = ? AND notification_status = 'not_sent'
+      `).bind(nowBkk, r.id).run();
+      if (claimNotif?.meta?.changes === 1) {
+        claimedIds.push(r.id);
+      }
+    }
+
+    if (claimedIds.length === 0) continue;
+
+    const notif = await sendStaffLinePinBatchNotification(
       env,
-      { roomName: sched.room_name, effectiveTimeLabel, pinApplied },
+      groupRows,
       { fetchImpl: options.fetchImpl, forceMock: options.forceMock }
     );
 
     const notifSentAt = notif.notification_status === 'sent' ? nowBkk : null;
-    await env.DB.prepare(`
-      UPDATE room_pin_schedules
-      SET notification_status = ?,
-          notification_sent_at = ?,
-          notification_error = ?,
-          updated_at = ?
-      WHERE id = ?
-    `).bind(
-      notif.notification_status,
-      notifSentAt,
-      notif.ok ? null : (notif.error || 'ส่งแจ้งเตือน LINE ไม่สำเร็จ'),
-      nowBkk,
-      sched.id
-    ).run();
+    for (const rowId of claimedIds) {
+      await env.DB.prepare(`
+        UPDATE room_pin_schedules
+        SET notification_status = ?,
+            notification_sent_at = ?,
+            notification_error = ?,
+            updated_at = ?
+        WHERE id = ?
+      `).bind(
+        notif.notification_status,
+        notifSentAt,
+        notif.ok ? null : (notif.error || 'ส่งแจ้งเตือน LINE ไม่สำเร็จ'),
+        nowBkk,
+        rowId
+      ).run();
+    }
 
-    results.push({
-      id: sched.id,
-      room_id: sched.room_id,
-      room_name: sched.room_name,
-      status: pinApplied ? 'applied' : 'failed',
-      notification_status: notif.notification_status,
-      notification_text: notif.text
-    });
+    for (const r of groupRows) {
+      results.push({
+        id: r.id,
+        batch_id: r.batch_id || null,
+        room_id: r.room_id,
+        room_name: r.room_name,
+        pin_type: r.pin_type,
+        status: r.status,
+        notification_status: notif.notification_status,
+        notification_text: notif.text
+      });
+    }
   }
 
   return { scanned: dueList.length, applied, failed, skipped, results };
 }
 
 /**
- * Retries ONLY the LINE staff group notification for an already executed schedule.
+ * Retries ONLY the LINE staff group notification for an already executed schedule (or its batch).
  * NEVER modifies rooms.pin_code or re-applies the PIN!
  */
 export async function retryRoomPinScheduleNotification(env, scheduleId, options = {}) {
@@ -426,43 +667,58 @@ export async function retryRoomPinScheduleNotification(env, scheduleId, options 
     return { ok: false, status: 400, error: 'รายการนี้ส่งแจ้งเตือนไปยังกลุ่ม LINE สำเร็จแล้ว' };
   }
 
-  const effectiveTimeLabel = formatBangkokHHMM(sched.effective_at);
-  const pinApplied = sched.status === 'applied';
-  const notif = await sendStaffLinePinActivationNotification(
+  let targetRows = [sched];
+  if (sched.batch_id) {
+    const batchRes = await env.DB.prepare(`
+      SELECT * FROM room_pin_schedules
+      WHERE batch_id = ?
+      ORDER BY id ASC
+    `).bind(sched.batch_id).all();
+    const executedInBatch = (batchRes?.results || []).filter((r) => r.status === 'applied' || r.status === 'failed');
+    if (executedInBatch.length > 0) {
+      targetRows = executedInBatch;
+    }
+  }
+
+  const notif = await sendStaffLinePinBatchNotification(
     env,
-    { roomName: sched.room_name, effectiveTimeLabel, pinApplied },
+    targetRows,
     { fetchImpl: options.fetchImpl, forceMock: options.forceMock }
   );
 
   const notifSentAt = notif.notification_status === 'sent' ? nowBkk : null;
-  await env.DB.prepare(`
-    UPDATE room_pin_schedules
-    SET notification_status = ?,
-        notification_sent_at = ?,
-        notification_error = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).bind(
-    notif.notification_status,
-    notifSentAt,
-    notif.ok ? null : (notif.error || 'ส่งแจ้งเตือน LINE ไม่สำเร็จ'),
-    nowBkk,
-    sched.id
-  ).run();
+  for (const r of targetRows) {
+    if (r.notification_status === 'sent') continue;
+    await env.DB.prepare(`
+      UPDATE room_pin_schedules
+      SET notification_status = ?,
+          notification_sent_at = ?,
+          notification_error = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).bind(
+      notif.notification_status,
+      notifSentAt,
+      notif.ok ? null : (notif.error || 'ส่งแจ้งเตือน LINE ไม่สำเร็จ'),
+      nowBkk,
+      r.id
+    ).run();
+  }
 
   const updated = await env.DB.prepare('SELECT * FROM room_pin_schedules WHERE id = ?').bind(scheduleId).first();
+  const maskedUpdated = maskRoomPinScheduleRow(updated);
   if (!notif.ok) {
     return {
       ok: false,
       status: 502,
       error: notif.error || 'ส่งแจ้งเตือน LINE ไม่สำเร็จ',
-      schedule: updated
+      schedule: maskedUpdated
     };
   }
   return {
     ok: true,
     status: 200,
     message: 'ส่งแจ้งเตือนไปยังกลุ่ม LINE พนักงานเรียบร้อยแล้ว',
-    schedule: updated
+    schedule: maskedUpdated
   };
 }

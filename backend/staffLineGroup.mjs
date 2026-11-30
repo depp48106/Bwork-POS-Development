@@ -382,10 +382,68 @@ export async function sendStaffLineGroupTestMessage(env, options = {}) {
 }
 
 /**
- * Builds staff group notification text for scheduled room PIN activation.
- * Strictly contains ONLY room name, time, and POS outcome — NEVER PIN digits or booker info.
+ * Formats Bangkok wall-clock ISO ('YYYY-MM-DDTHH:MM:SS' or 'YYYY-MM-DD HH:MM:SS')
+ * into Thai Buddhist Era label: '30/11/2569 เวลา 18:30 น.'
  */
-export function buildPinActivationNotificationText({ roomName, effectiveTimeLabel, pinApplied }) {
+export function formatBangkokThaiExecutionLabel(localIso) {
+  const s = String(localIso || '').trim().replace(' ', 'T');
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return '-';
+  const beYear = parseInt(m[1], 10) + 543;
+  return `${m[3]}/${m[2]}/${beYear} เวลา ${m[4]}:${m[5]} น.`;
+}
+
+function getPinTypeThaiLabel(pinType) {
+  return String(pinType || '').toLowerCase().trim() === 'builtland'
+    ? 'รหัสพนักงาน Builtland'
+    : 'รหัสลูกค้าทั่วไป';
+}
+
+/**
+ * Builds staff group summary notification text for one or more executed room PIN schedules.
+ * - Intended ONLY for the Admin-linked staff notification group.
+ * - Shows new PIN ONLY for items with status === 'applied'.
+ * - Failed items show room name, PIN type, and "อัปเดตไม่สำเร็จ" WITHOUT any PIN.
+ */
+export function buildPinActivationBatchNotificationText(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return '';
+
+  const appliedCount = list.filter((it) => it && (it.status === 'applied' || it.pinApplied === true)).length;
+  const header = appliedCount > 0
+    ? 'เปลี่ยนรหัสผ่านห้องประชุมใน POS แล้ว'
+    : 'อัปเดตรหัสผ่านห้องประชุมใน POS ไม่สำเร็จ';
+
+  const blocks = list.map((it) => {
+    const safeRoom = String(it.room_name || it.roomName || 'ห้องประชุม').trim();
+    const typeLabel = getPinTypeThaiLabel(it.pin_type || it.pinType);
+    const isApplied = it.status === 'applied' || it.pinApplied === true;
+    const execTimeSource = it.applied_at || it.appliedAt || it.effective_at || it.effectiveAt || '';
+    const execLabel = formatBangkokThaiExecutionLabel(execTimeSource);
+
+    if (isApplied) {
+      const safePin = String(it.new_pin || it.newPin || '').trim();
+      return `${safeRoom} · รหัสใหม่ ${safePin}\n${typeLabel} · ดำเนินการ ${execLabel}`;
+    }
+    return `${safeRoom} · อัปเดตไม่สำเร็จ\n${typeLabel} · ดำเนินการ ${execLabel}`;
+  });
+
+  return `${header}\n\n${blocks.join('\n\n')}`;
+}
+
+/**
+ * Legacy single-item helper preserved for backwards compatibility.
+ */
+export function buildPinActivationNotificationText({ roomName, pinType = 'general', newPin = '', appliedAt = '', effectiveTimeLabel = '', pinApplied }) {
+  if (appliedAt || newPin) {
+    return buildPinActivationBatchNotificationText([{
+      room_name: roomName,
+      pin_type: pinType,
+      new_pin: newPin,
+      applied_at: appliedAt,
+      status: pinApplied ? 'applied' : 'failed'
+    }]);
+  }
   const safeRoom = String(roomName || 'ห้องประชุม').trim();
   const safeTime = String(effectiveTimeLabel || '--:--').trim();
   if (pinApplied) {
@@ -395,13 +453,13 @@ export function buildPinActivationNotificationText({ roomName, effectiveTimeLabe
 }
 
 /**
- * Sends scheduled room PIN activation status to the confirmed staff LINE group.
- * Returns separate notification outcome so POS PIN update and LINE alert never overwrite each other.
+ * Sends a single summary LINE notification for a batch (or single) scheduled room PIN execution
+ * to the Admin-confirmed staff LINE group. Never logs PIN digits.
  */
-export async function sendStaffLinePinActivationNotification(env, { roomName, effectiveTimeLabel, pinApplied }, options = {}) {
+export async function sendStaffLinePinBatchNotification(env, items, options = {}) {
   await ensureStaffLineGroupTables(env.DB);
   const fetchImpl = options.fetchImpl || fetch;
-  const text = buildPinActivationNotificationText({ roomName, effectiveTimeLabel, pinApplied });
+  const text = buildPinActivationBatchNotificationText(items);
 
   const row = await env.DB.prepare(
     'SELECT status, confirmed_group_id, confirmed_group_name FROM staff_line_notification_group WHERE id = 1'
@@ -482,6 +540,19 @@ export async function sendStaffLinePinActivationNotification(env, { roomName, ef
       error: err?.message || 'ไม่สามารถเชื่อมต่อ LINE Messaging API ได้'
     };
   }
+}
+
+/**
+ * Single-item wrapper delegating to sendStaffLinePinBatchNotification.
+ */
+export async function sendStaffLinePinActivationNotification(env, params, options = {}) {
+  return sendStaffLinePinBatchNotification(env, [{
+    room_name: params.roomName,
+    pin_type: params.pinType || 'general',
+    new_pin: params.newPin || '',
+    applied_at: params.appliedAt || params.effectiveAt || '',
+    status: params.pinApplied ? 'applied' : 'failed'
+  }], options);
 }
 
 function isMissingTableError(err) {

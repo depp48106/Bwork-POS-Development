@@ -561,18 +561,11 @@ export default function ThaiDateTimePicker({
         </div>
       </div>
 
-      {/* Footer Actions */}
-      <div className="thai-datepicker-footer thai-datetime-footer">
+      {/* Footer Action: Single "ตกลง" Button */}
+      <div className="thai-datepicker-footer thai-datetime-footer single-action">
         <button
           type="button"
-          className="thai-datepicker-footer-btn today"
-          onClick={handleSelectNowBangkok}
-        >
-          วันนี้ / ตอนนี้
-        </button>
-        <button
-          type="button"
-          className="thai-datetime-done-btn"
+          className="thai-datetime-done-btn full-width"
           onClick={() => {
             if (!parsed) {
               const nowParts = getBangkokNowParts();
@@ -582,7 +575,7 @@ export default function ThaiDateTimePicker({
             setPickerView('DAY_VIEW');
           }}
         >
-          <Check size={14} />
+          <Check size={15} />
           ตกลง
         </button>
       </div>
@@ -607,12 +600,14 @@ export default function ThaiDateTimePicker({
         <div className="thai-datetime-trigger-rows">
           <div className="thai-datetime-row date-row">
             <CalendarIcon size={14} className="thai-datetime-row-icon" />
+            <span className="thai-datetime-row-tag">วันที่มีผล</span>
             <span className={splitDisplay ? 'thai-datetime-value-date' : 'thai-datetime-placeholder'}>
-              {splitDisplay ? splitDisplay.dateLabel : 'เลือกวันที่ (วว/ดด/พ.ศ.)'}
+              {splitDisplay ? splitDisplay.shortDateLabel : 'เลือกวันที่มีผล'}
             </span>
           </div>
           <div className="thai-datetime-row time-row">
             <Clock size={14} className="thai-datetime-row-icon" />
+            <span className="thai-datetime-row-tag">เวลาไทย</span>
             <span className={splitDisplay ? 'thai-datetime-value-time' : 'thai-datetime-placeholder'}>
               {splitDisplay ? splitDisplay.timeLabel : 'เลือกเวลา (24 ชม.)'}
             </span>

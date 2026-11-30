@@ -55,10 +55,18 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  line-height: 1.25;
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.thai-datetime-row-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #64748b;
+  min-width: 54px;
+  flex-shrink: 0;
 }
 
 .thai-datetime-row-icon {
@@ -222,30 +230,47 @@
   flex-shrink: 0;
 }
 
+/* Stronger highlight for selected day inside ThaiDateTimePicker */
+.thai-datetime-popover .thai-datepicker-day-cell.selected {
+  background: #1d4ed8 !important;
+  color: #ffffff !important;
+  font-weight: 800;
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.28);
+}
+
 .thai-datetime-footer {
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid #f1f5f9;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+.thai-datetime-footer.single-action {
+  justify-content: stretch;
 }
 
 .thai-datetime-done-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 8px;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 9px;
   border: none;
   background: #132440;
   color: #ffffff;
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.15s ease;
+}
+
+.thai-datetime-done-btn.full-width {
+  width: 100%;
 }
 
 .thai-datetime-done-btn:hover {

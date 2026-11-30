@@ -13006,65 +13006,59 @@ export default {
         }
         const {
           listRoomPinSchedules,
+          getRoomPinScheduleSecret,
           checkPinScheduleImpact,
+          checkPinScheduleImpactBatch,
           createRoomPinSchedule,
+          createRoomPinScheduleBatch,
           updateRoomPinSchedule,
           cancelRoomPinSchedule,
-          retryRoomPinScheduleNotification
+          retryRoomPinScheduleNotification,
+          maskRoomPinScheduleRow
         } = await import('./roomPinSchedules.mjs');
 
         if (pathname === '/api/settings/room-pin-schedules' && method === 'GET') {
           const schedules = await listRoomPinSchedules(env.DB);
           return new Response(JSON.stringify({ success: true, schedules }), { headers: corsHeaders });
         }
-
+        const pinRevealMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)\/pin$/);
+        if (pinRevealMatch && method === 'GET') {
+          const res = await getRoomPinScheduleSecret(env.DB, Number(pinRevealMatch[1]));
+          if (!res.ok) return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 404, headers: corsHeaders });
+          return new Response(JSON.stringify({ success: true, id: res.id, new_pin: res.new_pin }), { headers: corsHeaders });
+        }
         if (pathname === '/api/settings/room-pin-schedules/check-impact' && method === 'POST') {
           const body = await request.json().catch(() => ({}));
-          const impact = await checkPinScheduleImpact(env.DB, {
-            roomId: Number(body.room_id),
-            pinType: body.pin_type || 'general',
-            effectiveAt: body.effective_at
-          });
+          if (Array.isArray(body.items)) {
+            const impact = await checkPinScheduleImpactBatch(env.DB, { items: body.items, effectiveAt: body.effective_at });
+            return new Response(JSON.stringify({ success: true, ...impact }), { headers: corsHeaders });
+          }
+          const impact = await checkPinScheduleImpact(env.DB, { roomId: Number(body.room_id), pinType: body.pin_type || 'general', effectiveAt: body.effective_at });
           return new Response(JSON.stringify({ success: true, ...impact }), { headers: corsHeaders });
         }
-
         if (pathname === '/api/settings/room-pin-schedules' && method === 'POST') {
           const body = await request.json().catch(() => ({}));
-          const res = await createRoomPinSchedule(env.DB, {
-            roomId: Number(body.room_id),
-            pinType: body.pin_type || 'general',
-            newPin: body.new_pin,
-            effectiveAt: body.effective_at,
-            createdBy: auth.user.username
-          });
-          if (!res.ok) {
-            return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          if (Array.isArray(body.items)) {
+            const res = await createRoomPinScheduleBatch(env.DB, { effectiveAt: body.effective_at, items: body.items, createdBy: auth.user.username });
+            if (!res.ok) return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+            return new Response(JSON.stringify({ success: true, ...res, schedule: maskRoomPinScheduleRow(res.schedule) }), { headers: corsHeaders });
           }
-          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+          const res = await createRoomPinSchedule(env.DB, { roomId: Number(body.room_id), pinType: body.pin_type || 'general', newPin: body.new_pin, effectiveAt: body.effective_at, createdBy: auth.user.username });
+          if (!res.ok) return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          return new Response(JSON.stringify({ success: true, ...res, schedule: maskRoomPinScheduleRow(res.schedule) }), { headers: corsHeaders });
         }
-
         const schedIdMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)$/);
         if (schedIdMatch && (method === 'PUT' || method === 'PATCH')) {
-          const schedId = Number(schedIdMatch[1]);
           const body = await request.json().catch(() => ({}));
-          const res = await updateRoomPinSchedule(env.DB, schedId, {
-            newPin: body.new_pin,
-            effectiveAt: body.effective_at,
-            pinType: body.pin_type
-          });
-          if (!res.ok) {
-            return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
-          }
-          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+          const res = await updateRoomPinSchedule(env.DB, Number(schedIdMatch[1]), { newPin: body.new_pin, effectiveAt: body.effective_at, pinType: body.pin_type });
+          if (!res.ok) return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          return new Response(JSON.stringify({ success: true, ...res, schedule: maskRoomPinScheduleRow(res.schedule) }), { headers: corsHeaders });
         }
-
         const cancelMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)\/cancel$/);
         if (cancelMatch && method === 'POST') {
           const res = await cancelRoomPinSchedule(env.DB, Number(cancelMatch[1]));
-          if (!res.ok) {
-            return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
-          }
-          return new Response(JSON.stringify({ success: true, ...res }), { headers: corsHeaders });
+          if (!res.ok) return new Response(JSON.stringify({ success: false, error: res.error }), { status: res.status || 400, headers: corsHeaders });
+          return new Response(JSON.stringify({ success: true, ...res, schedule: maskRoomPinScheduleRow(res.schedule) }), { headers: corsHeaders });
         }
 
         const retryMatch = pathname.match(/^\/api\/settings\/room-pin-schedules\/(\d+)\/retry-notification$/);

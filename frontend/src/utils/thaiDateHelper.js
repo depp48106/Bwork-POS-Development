@@ -232,7 +232,7 @@ export function buildBangkokDateTimeIso(dateIso, hour, minute) {
 
 /**
  * Formats Bangkok wall-clock datetime as split Thai B.E. date + 24h time:
- * { dateLabel: '30/11/2569', timeLabel: '13:36 น.' }
+ * { dateLabel: '30/11/2569', shortDateLabel: '30 พ.ย. 2569', timeLabel: '18:30 น.' }
  */
 export function formatBangkokThaiDateTimeSplit(val) {
   const parts = parseBangkokDateTimeParts(val);
@@ -240,8 +240,10 @@ export function formatBangkokThaiDateTimeSplit(val) {
     const dd = String(parts.day).padStart(2, '0');
     const mm = String(parts.month).padStart(2, '0');
     const beYear = parts.ceYear + 543;
+    const monthShort = THAI_MONTHS_SHORT[parts.month - 1] || mm;
     return {
       dateLabel: `${dd}/${mm}/${beYear}`,
+      shortDateLabel: `${parts.day} ${monthShort} ${beYear}`,
       timeLabel: `${parts.time24} น.`
     };
   }
