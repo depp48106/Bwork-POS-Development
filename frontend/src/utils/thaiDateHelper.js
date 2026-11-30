@@ -162,3 +162,111 @@ export function getThaiDateInputHint(isoDate) {
   const formatted = formatThaiDate(isoDate);
   return `ตรงกับ พ.ศ. ${formatted}`;
 }
+
+/**
+ * Returns current wall-clock parts in Asia/Bangkok (UTC+7),
+ * completely independent of the browser's local timezone.
+ */
+export function getBangkokNowParts(nowMs = Date.now()) {
+  const bkk = new Date(nowMs + 7 * 60 * 60 * 1000);
+  const ceYear = bkk.getUTCFullYear();
+  const month = bkk.getUTCMonth() + 1;
+  const day = bkk.getUTCDate();
+  const hour = bkk.getUTCHours();
+  const minute = bkk.getUTCMinutes();
+  const dateIso = `${ceYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const time24 = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  return {
+    ceYear,
+    month,
+    day,
+    hour,
+    minute,
+    dateIso,
+    time24,
+    dateTimeIso: `${dateIso}T${time24}`
+  };
+}
+
+/**
+ * Pure string parser for Bangkok wall-clock datetime ('YYYY-MM-DDTHH:mm' or 'YYYY-MM-DD HH:mm:ss').
+ * Never uses local browser timezone conversion.
+ */
+export function parseBangkokDateTimeParts(val) {
+  if (!val) return null;
+  const raw = String(val).trim();
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const ceYear = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10);
+  const day = parseInt(m[3], 10);
+  const hour = parseInt(m[4], 10);
+  const minute = parseInt(m[5], 10);
+  if (!isValidDate(ceYear, month, day)) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const dateIso = `${m[1]}-${m[2]}-${m[3]}`;
+  const time24 = `${m[4]}:${m[5]}`;
+  return {
+    ceYear,
+    month,
+    day,
+    hour,
+    minute,
+    dateIso,
+    time24,
+    dateTimeIso: `${dateIso}T${time24}`
+  };
+}
+
+/**
+ * Builds canonical API payload 'YYYY-MM-DDTHH:mm' (CE year, 24h Bangkok wall-clock).
+ */
+export function buildBangkokDateTimeIso(dateIso, hour, minute) {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateIso).trim())) return '';
+  const h = Number(hour);
+  const min = Number(minute);
+  if (!Number.isInteger(h) || h < 0 || h > 23) return '';
+  if (!Number.isInteger(min) || min < 0 || min > 59) return '';
+  return `${String(dateIso).trim()}T${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+/**
+ * Formats Bangkok wall-clock datetime as split Thai B.E. date + 24h time:
+ * { dateLabel: '30/11/2569', timeLabel: '13:36 น.' }
+ */
+export function formatBangkokThaiDateTimeSplit(val) {
+  const parts = parseBangkokDateTimeParts(val);
+  if (parts) {
+    const dd = String(parts.day).padStart(2, '0');
+    const mm = String(parts.month).padStart(2, '0');
+    const beYear = parts.ceYear + 543;
+    return {
+      dateLabel: `${dd}/${mm}/${beYear}`,
+      timeLabel: `${parts.time24} น.`
+    };
+  }
+  return null;
+}
+
+/**
+ * Formats Bangkok wall-clock datetime as 'DD/MM/พ.ศ. HH:mm น.' (e.g. '30/11/2569 13:36 น.').
+ * Pure string formatting for wall-clock ISO so browser timezone never shifts the display.
+ */
+export function formatBangkokThaiDateTime(val) {
+  if (!val) return '-';
+  const split = formatBangkokThaiDateTimeSplit(val);
+  if (split) {
+    return `${split.dateLabel} ${split.timeLabel}`;
+  }
+  // Fallback for offset/UTC timestamps (e.g., ending with Z)
+  try {
+    const d = new Date(val);
+    if (isNaN(d.getTime())) return String(val);
+    const parts = getBangkokNowParts(d.getTime());
+    const dd = String(parts.day).padStart(2, '0');
+    const mm = String(parts.month).padStart(2, '0');
+    return `${dd}/${mm}/${parts.ceYear + 543} ${parts.time24} น.`;
+  } catch (_) {
+    return String(val);
+  }
+}

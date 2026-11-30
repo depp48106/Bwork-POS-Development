@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { KeyRound, Eye, EyeOff, Save, Clock, AlertTriangle, RefreshCw, XCircle, Edit2, Send, CheckCircle2, CalendarClock } from 'lucide-react';
 import { authManager } from '../authManager';
+import ThaiDateTimePicker from './ThaiDateTimePicker';
+import { formatBangkokThaiDateTime } from '../utils/thaiDateHelper';
 
 function isStrictAdmin(user) {
   if (!user) return false;
@@ -10,11 +12,7 @@ function isStrictAdmin(user) {
 }
 
 function formatBkkLocal(localIso) {
-  if (!localIso) return '-';
-  const s = String(localIso).replace(' ', 'T');
-  const [datePart, timePart] = s.split('T');
-  if (!datePart || !timePart) return localIso;
-  return `${datePart} เวลา ${timePart.slice(0, 5)} น.`;
+  return formatBangkokThaiDateTime(localIso);
 }
 
 function RoomPinSettings({ sysAlert, sysConfirm }) {
@@ -160,6 +158,11 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
     e.preventDefault();
     if (!isAdminUser) return;
     setFeedback(null);
+
+    if (!schedForm.effective_at) {
+      setFeedback({ type: 'error', text: 'กรุณาเลือกวัน–เวลาที่มีผล (เวลาไทย)' });
+      return;
+    }
 
     const impact = await runImpactCheck(schedForm);
     if (impact && impact.hasWarnings && sysConfirm) {
@@ -524,18 +527,15 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
             </div>
 
             <div>
-              <label style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>วัน–เวลาที่มีผล (เวลาไทย)</label>
-              <input
-                type="datetime-local"
-                className="form-control"
+              <label htmlFor="room-pin-effective-at" style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>วัน–เวลาที่มีผล (เวลาไทย)</label>
+              <ThaiDateTimePicker
+                id="room-pin-effective-at"
                 value={schedForm.effective_at}
-                onChange={e => {
-                  const next = { ...schedForm, effective_at: e.target.value };
+                onChange={(nextIso) => {
+                  const next = { ...schedForm, effective_at: nextIso };
                   setSchedForm(next);
                   runImpactCheck(next);
                 }}
-                required
-                style={{ height: '40px', borderRadius: '10px', width: '100%' }}
               />
             </div>
 
@@ -631,12 +631,14 @@ function RoomPinSettings({ sysAlert, sysConfirm }) {
                             type="button"
                             onClick={() => {
                               setEditingScheduleId(sched.id);
-                              setSchedForm({
+                              const nextForm = {
                                 room_id: String(sched.room_id),
                                 pin_type: sched.pin_type || 'general',
                                 new_pin: sched.new_pin || '',
-                                effective_at: String(sched.effective_at || '').slice(0, 16)
-                              });
+                                effective_at: String(sched.effective_at || '').replace(' ', 'T').slice(0, 16)
+                              };
+                              setSchedForm(nextForm);
+                              runImpactCheck(nextForm);
                             }}
                             style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'transparent', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
                           >
