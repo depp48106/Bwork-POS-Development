@@ -33,17 +33,15 @@ export function normalizePinType(raw) {
 }
 
 /**
- * Computes a non-reversible version fingerprint for a room PIN without storing plaintext PIN.
- * Changes whenever the PIN digits change even if schedule_id and effective_at stay identical.
+ * Generates an opaque random version ID for a scheduled PIN.
+ * Has zero mathematical relation to the PIN digits (non-brute-forceable) and stays
+ * constant until the PIN value itself is changed.
  */
-export async function computePinVersionHash(roomId, pinType, pinCode) {
-  const cleanPin = String(pinCode || '').trim();
-  if (!roomId || !cleanPin) return null;
-  const input = `bwork-pin-v1:${Number(roomId)}:${normalizePinType(pinType)}:${cleanPin}`;
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
-  return `pv1_${hex.slice(0, 16)}`;
+export function generatePinVersionId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `pv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
+  return `pv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function maskRoomPinScheduleRow(row) {
@@ -64,6 +62,7 @@ export async function ensureRoomPinScheduleTable(db) {
       room_name TEXT NOT NULL,
       pin_type TEXT NOT NULL DEFAULT 'general',
       new_pin TEXT NOT NULL,
+      pin_version TEXT,
       effective_at TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       applied_at TEXT,
@@ -80,6 +79,11 @@ export async function ensureRoomPinScheduleTable(db) {
     await db.prepare('ALTER TABLE room_pin_schedules ADD COLUMN batch_id TEXT').run();
   } catch (_) {
     // Column already exists or handled by migration 021
+  }
+  try {
+    await db.prepare('ALTER TABLE room_pin_schedules ADD COLUMN pin_version TEXT').run();
+  } catch (_) {
+    // Column already exists or handled by migration 022
   }
 }
 
@@ -133,7 +137,7 @@ export async function resolveEffectiveRoomPinDetailForBooking(
     await ensureRoomPinScheduleTable(db);
     // Check latest pending or failed schedule effective at or before booking start_time
     const sched = await db.prepare(`
-      SELECT id, new_pin, effective_at, status, updated_at
+      SELECT id, new_pin, effective_at, status, updated_at, pin_version
       FROM room_pin_schedules
       WHERE room_id = ?
         AND pin_type = ?
@@ -162,10 +166,9 @@ export async function resolveEffectiveRoomPinDetailForBooking(
         };
       }
       const trimmedNewPin = String(sched.new_pin).trim();
-      const pinVersion = await computePinVersionHash(room.id, pinType, trimmedNewPin);
       return {
         pin_code: trimmedNewPin,
-        pin_version: pinVersion,
+        pin_version: sched.pin_version || null,
         pin_type: pinType,
         pin_source: 'scheduled_pending',
         schedule_id: sched.id || null,
@@ -179,7 +182,7 @@ export async function resolveEffectiveRoomPinDetailForBooking(
 
     // Check if an applied schedule exists for audit version linkage
     const appliedSched = await db.prepare(`
-      SELECT id, effective_at, status, updated_at
+      SELECT id, effective_at, status, updated_at, pin_version
       FROM room_pin_schedules
       WHERE room_id = ?
         AND pin_type = ?
@@ -190,10 +193,9 @@ export async function resolveEffectiveRoomPinDetailForBooking(
     `).bind(room.id, pinType, startIso).first();
 
     if (appliedSched) {
-      const pinVersion = currentPin ? await computePinVersionHash(room.id, pinType, currentPin) : null;
       return {
         pin_code: currentPin,
-        pin_version: pinVersion,
+        pin_version: appliedSched.pin_version || null,
         pin_type: pinType,
         pin_source: currentPin ? 'room_current_after_schedule' : 'none',
         schedule_id: appliedSched.id || null,
@@ -206,10 +208,9 @@ export async function resolveEffectiveRoomPinDetailForBooking(
     }
   } catch (_) {}
 
-  const fallbackVersion = currentPin ? await computePinVersionHash(room.id, pinType, currentPin) : null;
   return {
     pin_code: currentPin,
-    pin_version: fallbackVersion,
+    pin_version: null,
     pin_type: pinType,
     pin_source: currentPin ? 'room_current' : 'none',
     schedule_id: null,
@@ -364,15 +365,22 @@ export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', 
   }
 
   const pType = normalizePinType(pinType);
-  let targetPinVersion = newPin ? await computePinVersionHash(roomId, pType, newPin) : null;
+  let targetPinVersion = null;
+  let pinIsChanging = false;
   let currentSchedUpdatedAt = null;
-  if (!targetPinVersion && scheduleId) {
+  if (scheduleId) {
     try {
-      const existingSched = await db.prepare('SELECT new_pin, updated_at FROM room_pin_schedules WHERE id = ?').bind(Number(scheduleId)).first();
-      if (existingSched?.new_pin) {
-        targetPinVersion = await computePinVersionHash(roomId, pType, existingSched.new_pin);
+      const existingSched = await db.prepare('SELECT id, new_pin, pin_version, updated_at FROM room_pin_schedules WHERE id = ?').bind(Number(scheduleId)).first();
+      if (existingSched) {
+        currentSchedUpdatedAt = existingSched.updated_at || null;
+        if (newPin !== null && newPin !== undefined && String(newPin).trim() !== '' && String(newPin).trim() !== String(existingSched.new_pin || '').trim()) {
+          // PIN value is being edited -> any previous send is for an older PIN version
+          pinIsChanging = true;
+          targetPinVersion = null;
+        } else {
+          targetPinVersion = existingSched.pin_version || null;
+        }
       }
-      currentSchedUpdatedAt = existingSched?.updated_at || null;
     } catch (_) {}
   }
   const res = await db.prepare(`
@@ -420,20 +428,13 @@ export async function checkPinScheduleImpact(db, { roomId, pinType = 'general', 
               : null;
 
             if (h.action === 'door_pin_sent' || h.action === 'send_pin_success') {
-              // Check if this latest successful send ALREADY delivered the EXACT latest PIN version
+              // Check if this latest successful send ALREADY delivered the EXACT latest opaque pin_version
               let sentNewSchedule = false;
-              if (roomEntry) {
+              if (roomEntry && !pinIsChanging) {
                 if (targetPinVersion) {
-                  // Strict version comparison: if PIN digits were edited (even on same schedule_id/effective_at),
-                  // pin_version differs and old send is NOT treated as having sent the new PIN!
                   sentNewSchedule = Boolean(roomEntry.pin_version && roomEntry.pin_version === targetPinVersion);
-                } else {
-                  const idOrEffMatches = Boolean(
-                    (scheduleId && Number(roomEntry.schedule_id) === Number(scheduleId)) ||
-                    (roomEntry.schedule_effective_at && String(roomEntry.schedule_effective_at) >= normEff && ['scheduled_pending', 'room_current_after_schedule'].includes(roomEntry.pin_source))
-                  );
-                  const updatedAtMatches = !currentSchedUpdatedAt || (roomEntry.schedule_updated_at && roomEntry.schedule_updated_at === currentSchedUpdatedAt);
-                  sentNewSchedule = idOrEffMatches && updatedAtMatches;
+                } else if (!scheduleId && roomEntry.schedule_effective_at && String(roomEntry.schedule_effective_at) >= normEff && ['scheduled_pending', 'room_current_after_schedule'].includes(roomEntry.pin_source)) {
+                  sentNewSchedule = true;
                 }
               }
               deliveryMap.set(bid, sentNewSchedule ? 'sent_new' : 'sent_old');
@@ -684,9 +685,9 @@ export async function createRoomPinScheduleBatch(db, { effectiveAt, items = [], 
       const stmts = validatedRows.map((row) =>
         db.prepare(`
           INSERT INTO room_pin_schedules
-            (batch_id, room_id, room_name, pin_type, new_pin, effective_at, status, notification_status, created_by, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
-        `).bind(batchId, row.roomId, row.roomName, row.pinType, row.newPin, normEff, creator, nowBkk, nowBkk)
+            (batch_id, room_id, room_name, pin_type, new_pin, pin_version, effective_at, status, notification_status, created_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
+        `).bind(batchId, row.roomId, row.roomName, row.pinType, row.newPin, generatePinVersionId(), normEff, creator, nowBkk, nowBkk)
       );
       const batchRes = await db.batch(stmts);
       for (const r of batchRes || []) {
@@ -697,9 +698,9 @@ export async function createRoomPinScheduleBatch(db, { effectiveAt, items = [], 
       for (const row of validatedRows) {
         const ins = await db.prepare(`
           INSERT INTO room_pin_schedules
-            (batch_id, room_id, room_name, pin_type, new_pin, effective_at, status, notification_status, created_by, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
-        `).bind(batchId, row.roomId, row.roomName, row.pinType, row.newPin, normEff, creator, nowBkk, nowBkk).run();
+            (batch_id, room_id, room_name, pin_type, new_pin, pin_version, effective_at, status, notification_status, created_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'not_sent', ?, ?, ?)
+        `).bind(batchId, row.roomId, row.roomName, row.pinType, row.newPin, generatePinVersionId(), normEff, creator, nowBkk, nowBkk).run();
         const id = ins?.meta?.last_row_id || ins?.lastRowId;
         if (id) insertedIds.push(id);
       }
@@ -783,18 +784,26 @@ export async function updateRoomPinSchedule(db, scheduleId, { newPin, effectiveA
     return { ok: false, status: 400, error: 'กรุณาตั้งวันและเวลาที่มีผลเป็นเวลาในอนาคตตามเวลาไทย' };
   }
 
+  const pinChanged = String(nextPin) !== String(existing.new_pin || '');
+  const nextPinVersion = (!pinChanged && existing.pin_version) ? existing.pin_version : generatePinVersionId();
+
   const upd = await db.prepare(`
     UPDATE room_pin_schedules
-    SET new_pin = ?, effective_at = ?, pin_type = ?, updated_at = ?
+    SET new_pin = ?, effective_at = ?, pin_type = ?, pin_version = ?, updated_at = ?
     WHERE id = ? AND status = 'pending'
-  `).bind(nextPin, nextEff, nextType, nowBkk, scheduleId).run();
+  `).bind(nextPin, nextEff, nextType, nextPinVersion, nowBkk, scheduleId).run();
 
   if (upd?.meta?.changes !== 1) {
     return { ok: false, status: 409, error: 'กำหนดการนี้ถูกดำเนินการไปแล้ว ไม่สามารถแก้ไขได้' };
   }
 
   const updated = await db.prepare('SELECT * FROM room_pin_schedules WHERE id = ?').bind(scheduleId).first();
-  const impact = await checkPinScheduleImpact(db, { roomId: updated.room_id, pinType: updated.pin_type, effectiveAt: updated.effective_at });
+  const impact = await checkPinScheduleImpact(db, {
+    roomId: updated.room_id,
+    pinType: updated.pin_type,
+    effectiveAt: updated.effective_at,
+    scheduleId: updated.id
+  });
   return { ok: true, status: 200, schedule: updated, impact };
 }
 

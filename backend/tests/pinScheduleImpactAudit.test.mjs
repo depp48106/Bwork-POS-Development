@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  computePinVersionHash,
+  generatePinVersionId,
   createRoomPinSchedule,
+  updateRoomPinSchedule,
   processDueRoomPinSchedules,
   resolveEffectiveRoomPinDetailForBooking,
   resolveBookingRoomPins,
@@ -39,15 +40,26 @@ function createComprehensiveMockDb({ rooms = [], bookings = [], bookingItems = [
         async run() {
           if (n.startsWith('CREATE TABLE') || n.startsWith('ALTER TABLE')) return { meta: { changes: 0 } };
           if (n.startsWith('INSERT INTO room_pin_schedules')) {
-            const [batch_id, room_id, room_name, pin_type, new_pin, effective_at, created_by, created_at, updated_at] = this.args;
+            const [batch_id, room_id, room_name, pin_type, new_pin, pin_version, effective_at, created_by, created_at, updated_at] = this.args;
             const id = schedSeq++;
             schedulesList.push({
-              id, batch_id, room_id, room_name, pin_type, new_pin, effective_at,
+              id, batch_id, room_id, room_name, pin_type, new_pin, pin_version, effective_at,
               status: 'pending', applied_at: null, error_message: null,
               notification_status: 'not_sent', notification_sent_at: null, notification_error: null,
               created_by, created_at, updated_at
             });
             return { meta: { changes: 1, last_row_id: id } };
+          }
+          if (n.startsWith('UPDATE room_pin_schedules SET new_pin = ?')) {
+            const [new_pin, effective_at, pin_type, pin_version, updated_at, id] = this.args;
+            const row = schedulesList.find(s => s.id === Number(id) && s.status === 'pending');
+            if (!row) return { meta: { changes: 0 } };
+            row.new_pin = new_pin;
+            row.effective_at = effective_at;
+            row.pin_type = pin_type;
+            row.pin_version = pin_version;
+            row.updated_at = updated_at;
+            return { meta: { changes: 1 } };
           }
           if (n.startsWith('INSERT INTO booking_history')) {
             const [booking_id, action, details, performed_by, created_at] = this.args;
@@ -87,7 +99,7 @@ function createComprehensiveMockDb({ rooms = [], bookings = [], bookingItems = [
           return { meta: { changes: 0 } };
         },
         async first() {
-          if (n.startsWith('SELECT * FROM room_pin_schedules WHERE id = ?')) {
+          if (n.startsWith('SELECT * FROM room_pin_schedules WHERE id = ?') || n.startsWith('SELECT id, new_pin, pin_version, updated_at FROM room_pin_schedules WHERE id = ?')) {
             return schedulesList.find(s => s.id === Number(this.args[0])) || null;
           }
           if (n.includes('FROM rooms WHERE id = ?')) {
@@ -330,14 +342,17 @@ test('5. PIN Schedule Impact: old PIN sent then new PIN sent later produces NO r
       { id: 15, booking_id: 5, room_id: 10, start_time: '2026-12-02T09:00:00', end_time: '2026-12-02T10:00:00', pin_code: null },
       { id: 16, booking_id: 6, room_id: 10, start_time: '2026-12-02T10:00:00', end_time: '2026-12-02T11:00:00', pin_code: '111111' }
     ],
+    schedules: [
+      { id: 55, room_id: 10, room_name: 'Mars (301)', pin_type: 'general', new_pin: '222222', pin_version: 'pv_sched55_v1', effective_at: '2026-12-01T14:00:00', status: 'pending' }
+    ],
     history: [
       // Booking 2: sent OLD PIN only
-      { id: 100, booking_id: 2, action: 'door_pin_sent', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general', pin_source: 'room_current', schedule_id: null }] }) },
+      { id: 100, booking_id: 2, action: 'door_pin_sent', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general', pin_source: 'room_current', schedule_id: null, pin_version: null }] }) },
       // Booking 3: LINE send failed
       { id: 101, booking_id: 3, action: 'door_pin_failed', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general' }] }) },
       // Booking 6: sent OLD PIN first, then sent NEW scheduled PIN later -> must NOT warn!
-      { id: 102, booking_id: 6, action: 'door_pin_sent', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general', pin_source: 'room_current', schedule_id: null }] }) },
-      { id: 103, booking_id: 6, action: 'door_pin_sent', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general', pin_source: 'scheduled_pending', schedule_id: 55, schedule_effective_at: '2026-12-01T14:00:00' }] }) }
+      { id: 102, booking_id: 6, action: 'door_pin_sent', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general', pin_source: 'room_current', schedule_id: null, pin_version: null }] }) },
+      { id: 103, booking_id: 6, action: 'door_pin_sent', details: JSON.stringify({ rooms: [{ room_id: 10, pin_type: 'general', pin_source: 'scheduled_pending', schedule_id: 55, pin_version: 'pv_sched55_v1', schedule_effective_at: '2026-12-01T14:00:00' }] }) }
     ]
   });
 
@@ -384,54 +399,62 @@ test('6. Source contract: worker.js, server.js, and PendingBookings.jsx block ov
   assert.ok(pendingSrc.includes('ไม่ต้องกดส่งซ้ำ'));
 });
 
-test('7. Edited PIN on same schedule_id & effective_at invalidates previous send via non-reversible pin_version hash', async () => {
+test('7. Random opaque pin_version stays constant when PIN is unchanged and rotates when PIN is edited on same schedule_id & effective_at', async () => {
   const PIN_V1 = '222222';
   const PIN_V2 = '333333';
-  const ver1 = await computePinVersionHash(10, 'general', PIN_V1);
-  const ver2 = await computePinVersionHash(10, 'general', PIN_V2);
-  assert.notEqual(ver1, ver2);
-  assert.ok(!ver1.includes(PIN_V1) && !ver2.includes(PIN_V2), 'pin_version must NEVER contain plaintext PIN');
+  const vA = generatePinVersionId();
+  const vB = generatePinVersionId();
+  assert.notEqual(vA, vB, 'Random opaque pin_version must be unique per generation');
+  assert.ok(vA.startsWith('pv_') && !vA.includes(PIN_V1));
 
   const db = createComprehensiveMockDb({
-    rooms: [{ id: 10, name: 'Mars (301)' }],
+    rooms: [{ id: 10, name: 'Mars (301)', pin_code: '111111' }],
     bookings: [
       { id: 701, receipt_number: 'BK-701', customer_type: 'general', payment_status: 'paid', pin_code: '111111', line_user_id: 'U701' }
     ],
     bookingItems: [
       { id: 711, booking_id: 701, room_id: 10, start_time: '2026-12-01T15:00:00', end_time: '2026-12-01T16:00:00', pin_code: '111111' }
-    ],
-    history: [
-      // Previously sent PIN_V1 for schedule 55 at 2026-12-01T14:00:00
-      {
-        id: 201,
-        booking_id: 701,
-        action: 'door_pin_sent',
-        details: JSON.stringify({
-          rooms: [{
-            room_id: 10,
-            pin_type: 'general',
-            pin_version: ver1,
-            pin_source: 'scheduled_pending',
-            schedule_id: 55,
-            schedule_effective_at: '2026-12-01T14:00:00'
-          }]
-        })
-      }
     ]
   });
 
-  // Same schedule_id=55 and same effective_at, but PIN edited to PIN_V2 -> MUST warn that old PIN was sent!
-  const impactEdited = await checkPinScheduleImpact(db, {
-    roomId: 10, pinType: 'general', effectiveAt: '2026-12-01T14:00:00', scheduleId: 55, newPin: PIN_V2
-  });
-  assert.equal(impactEdited.hasWarnings, true);
-  assert.equal(impactEdited.confirmedSentBookings.length, 1);
-  assert.equal(impactEdited.alreadySentNewPinBookings.length, 0);
+  const created = await createRoomPinSchedule(db, {
+    roomId: 10, pinType: 'general', newPin: PIN_V1, effectiveAt: '2026-12-01T14:00:00', createdBy: 'admin'
+  }, { nowMs: Date.parse('2026-12-01T01:00:00Z') });
+  const schedId = created.schedule.id;
+  const ver1 = created.schedule.pin_version;
+  assert.ok(ver1 && ver1.startsWith('pv_'));
 
-  // If PIN is still PIN_V1 -> NO duplicate warning!
-  const impactSame = await checkPinScheduleImpact(db, {
-    roomId: 10, pinType: 'general', effectiveAt: '2026-12-01T14:00:00', scheduleId: 55, newPin: PIN_V1
+  // Simulate customer sent PIN_V1 with ver1
+  await recordDoorPinDeliveryHistory(db, {
+    bookingId: 701,
+    roomPins: [{
+      booking_item_id: 711, room_id: 10, room_name: 'Mars (301)',
+      pin_code: PIN_V1, pin_type: 'general', pin_version: ver1,
+      pin_source: 'scheduled_pending', schedule_id: schedId, schedule_effective_at: '2026-12-01T14:00:00'
+    }],
+    channel: 'line_oa', outcome: 'sent', httpStatus: 200, performedBy: 'reception1'
   });
-  assert.equal(impactSame.hasWarnings, false);
-  assert.equal(impactSame.alreadySentNewPinBookings.length, 1);
+
+  // Edit effective_at only (PIN unchanged) -> pin_version stays identical, NO duplicate warning!
+  const updSamePin = await updateRoomPinSchedule(db, schedId, {
+    newPin: PIN_V1, effectiveAt: '2026-12-01T14:00:00', pinType: 'general'
+  }, { nowMs: Date.parse('2026-12-01T01:05:00Z') });
+  assert.equal(updSamePin.schedule.pin_version, ver1);
+  assert.equal(updSamePin.impact.hasWarnings, false);
+  assert.equal(updSamePin.impact.alreadySentNewPinBookings.length, 1);
+
+  // Pre-save check-impact when changing PIN to PIN_V2 (same schedule_id & effective_at) -> MUST warn!
+  const impactBeforeSave = await checkPinScheduleImpact(db, {
+    roomId: 10, pinType: 'general', effectiveAt: '2026-12-01T14:00:00', scheduleId: schedId, newPin: PIN_V2
+  });
+  assert.equal(impactBeforeSave.hasWarnings, true);
+  assert.equal(impactBeforeSave.confirmedSentBookings.length, 1);
+
+  // Save edited PIN_V2 -> pin_version rotates to a NEW random opaque ID!
+  const updNewPin = await updateRoomPinSchedule(db, schedId, {
+    newPin: PIN_V2, effectiveAt: '2026-12-01T14:00:00', pinType: 'general'
+  }, { nowMs: Date.parse('2026-12-01T01:10:00Z') });
+  assert.notEqual(updNewPin.schedule.pin_version, ver1);
+  assert.equal(updNewPin.impact.hasWarnings, true);
+  assert.equal(updNewPin.impact.confirmedSentBookings.length, 1);
 });
