@@ -10039,36 +10039,78 @@ app.post('/api/bookings/:id/send-pin', async (req, res) => {
     const booking = await dbQuery.get('SELECT * FROM bookings WHERE id = ?', [id]);
     if (!booking) return res.status(404).json({ error: 'ไม่พบข้อมูลการจอง' });
 
-    const item = await dbQuery.get('SELECT * FROM booking_items WHERE booking_id = ? AND room_id IS NOT NULL ORDER BY id ASC LIMIT 1', [id]);
-    const room = item?.room_id ? await dbQuery.get('SELECT * FROM rooms WHERE id = ?', [item.room_id]) : null;
+    if (booking.payment_status === 'cancelled' || booking.payment_status === 'rejected') {
+      return res.status(400).json({ error: 'ไม่สามารถส่ง PIN ได้ เนื่องจากรายการจองนี้ถูกยกเลิกหรือปฏิเสธแล้ว' });
+    }
 
-    if (!roomUsesDoorPin(room || item?.room_id)) {
+    const itemsWithRooms = await dbQuery.all(`
+      SELECT bi.*, r.name AS room_name, r.pin_code AS room_pin_code, r.builtland_pin_code AS room_builtland_pin_code
+      FROM booking_items bi
+      JOIN rooms r ON r.id = bi.room_id
+      WHERE bi.booking_id = ? AND bi.room_id IS NOT NULL
+      ORDER BY bi.id ASC
+    `, [id]);
+
+    const d1Adapter = {
+      prepare(sql) {
+        return {
+          args: [],
+          bind(...args) { this.args = args; return this; },
+          first() { return dbQuery.get(sql, this.args); },
+          all() { return dbQuery.all(sql, this.args).then(results => ({ results })); },
+          run() { return dbQuery.run(sql, this.args).then(r => ({ meta: { changes: r?.changes || 0 } })); }
+        };
+      }
+    };
+
+    const { resolveBookingRoomPins, recordDoorPinDeliveryHistory } = await import('./roomPinSchedules.mjs');
+    const resolved = await resolveBookingRoomPins(d1Adapter, booking, itemsWithRooms, {
+      roomUsesDoorPinFn: roomUsesDoorPin
+    });
+
+    if (!resolved.room_pins || resolved.room_pins.length === 0) {
       return res.status(400).json({ error: 'ห้องนี้ไม่ใช้รหัสผ่านประตู' });
     }
 
-    let pinCode = '';
-    if (booking.customer_type === 'builtland') {
-      pinCode = (room && room.builtland_pin_code && room.builtland_pin_code.trim())
-        ? room.builtland_pin_code.trim()
-        : ((room && room.pin_code && room.pin_code.trim()) ? room.pin_code.trim() : (booking.pin_code || await generateUniquePinCode()));
-    } else {
-      // General / Walk-in / Basecamp / Online: Customer PIN only
-      pinCode = (room && room.pin_code && room.pin_code.trim()) ? room.pin_code.trim() : (booking.pin_code || await generateUniquePinCode());
+    if (resolved.has_overdue_warning) {
+      const blockedNames = (resolved.overdue_rooms || []).map(r => r.room_name).join(', ');
+      return res.status(409).json({
+        success: false,
+        line_sent: false,
+        code: 'ERR_OVERDUE_PIN_SCHEDULE',
+        pin_code: null,
+        room_pins: resolved.room_pins,
+        has_overdue_warning: true,
+        overdue_warnings: resolved.overdue_warnings,
+        overdue_rooms: resolved.overdue_rooms,
+        error: `ไม่สามารถส่งหรือยืนยันรหัสของห้อง ${blockedNames} ได้ เนื่องจากกำหนดการเปลี่ยนรหัสเลยเวลามีผลแล้วแต่ยังดำเนินการไม่สำเร็จ กรุณาตรวจสอบตัวล็อกประตูจริงก่อนส่ง`
+      });
     }
 
-    await dbQuery.run('UPDATE bookings SET pin_code = ? WHERE id = ?', [pinCode, id]);
-    if (item) {
-      await dbQuery.run('UPDATE booking_items SET pin_code = ? WHERE id = ?', [pinCode, item.id]);
-    }
-    booking.pin_code = pinCode;
+    const singlePinCode = resolved.room_pins.length === 1 ? resolved.room_pins[0].pin_code : null;
 
-    let lineSent = false;
     if (booking.line_user_id) {
       const tokenSetting = await dbQuery.get("SELECT value FROM settings WHERE key = 'line_channel_access_token'");
       const channelAccessToken = tokenSetting?.value;
-      if (channelAccessToken) {
+      const flexMessages = resolved.room_pins.slice(0, 5).map(rp => {
+        const matchedItem = itemsWithRooms.find(it => it.id === rp.booking_item_id) || {
+          room_id: rp.room_id, room_name: rp.room_name, start_time: rp.start_time, end_time: rp.end_time
+        };
+        const effectiveRoom = {
+          id: rp.room_id, name: rp.room_name, pin_code: rp.pin_code || null,
+          builtland_pin_code: rp.pin_type === 'builtland' ? (rp.pin_code || null) : null
+        };
+        return buildLineDoorPinFlex(booking, matchedItem, effectiveRoom);
+      });
+
+      let lineSent = false;
+      let httpStatus = null;
+      let errorReason = null;
+      if (process.env.DISABLE_LIVE_LINE === 'true') {
+        lineSent = true;
+        httpStatus = 200;
+      } else if (channelAccessToken) {
         try {
-          const flexMessage = buildLineDoorPinFlex(booking, item, room);
           const lineRes = await fetch('https://api.line.me/v2/bot/message/push', {
             method: 'POST',
             headers: {
@@ -10077,21 +10119,73 @@ app.post('/api/bookings/:id/send-pin', async (req, res) => {
             },
             body: JSON.stringify({
               to: booking.line_user_id,
-              messages: [flexMessage]
+              messages: flexMessages
             })
           });
+          httpStatus = lineRes.status;
           lineSent = lineRes.ok;
+          if (!lineRes.ok) errorReason = `line_http_${lineRes.status}`;
         } catch (e) {
-          console.warn('LINE Door PIN push error:', e.message);
+          httpStatus = 500;
+          errorReason = e.message;
         }
+      } else {
+        httpStatus = 500;
+        errorReason = 'missing_line_channel_access_token';
       }
+
+      let historyRecorded = false;
+      try {
+        historyRecorded = await recordDoorPinDeliveryHistory(d1Adapter, {
+          bookingId: booking.id,
+          roomPins: resolved.room_pins,
+          channel: 'line_oa',
+          outcome: lineSent ? 'sent' : 'failed',
+          httpStatus,
+          errorReason,
+          mocked: process.env.DISABLE_LIVE_LINE === 'true',
+          performedBy: req.user?.username || 'staff'
+        });
+      } catch (_) {
+        historyRecorded = false;
+      }
+
+      if (!lineSent) {
+        return res.status(502).json({
+          success: false,
+          line_sent: false,
+          line_failed: true,
+          history_recorded: historyRecorded,
+          pin_code: singlePinCode,
+          room_pins: resolved.room_pins,
+          has_overdue_warning: false,
+          overdue_warnings: [],
+          error: 'ไม่สามารถส่งรหัสผ่านเข้า LINE OA ได้ กรุณาแจ้งรหัสให้ลูกค้าด้วยตนเองหรือลองใหม่อีกครั้ง'
+        });
+      }
+
+      return res.json({
+        success: true,
+        line_sent: true,
+        history_recorded: historyRecorded,
+        pin_code: singlePinCode,
+        room_pins: resolved.room_pins,
+        has_overdue_warning: false,
+        overdue_warnings: [],
+        message: historyRecorded
+          ? 'ส่งรหัสผ่านเข้าห้องไปยัง LINE OA ของลูกค้าเรียบร้อยแล้ว'
+          : 'ส่งรหัสผ่านเข้าห้องไปยัง LINE OA สำเร็จแล้ว (บันทึกประวัติไม่สำเร็จ — ไม่ต้องกดส่งซ้ำ)'
+      });
     }
 
-    res.json({
+    return res.json({
       success: true,
-      pin_code: pinCode,
-      line_sent: lineSent,
-      message: lineSent ? 'ส่งรหัส PIN เข้า LINE OA ลูกค้าสำเร็จ' : 'สร้างรหัส PIN สำเร็จ (ลูกค้ารายนี้ไม่ได้เชื่อม LINE OA)'
+      line_sent: false,
+      pin_code: singlePinCode,
+      room_pins: resolved.room_pins,
+      has_overdue_warning: resolved.has_overdue_warning,
+      overdue_warnings: resolved.overdue_warnings,
+      message: 'ลูกค้ารายนี้ไม่ได้เชื่อมต่อ LINE OA (จองผ่านหน้าเว็บทั่วไป)'
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

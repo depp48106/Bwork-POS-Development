@@ -61,7 +61,7 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
         },
         async run() {
           if (n.startsWith('CREATE TABLE IF NOT EXISTS')) return { meta: { changes: 0 } };
-          if (n.startsWith('ALTER TABLE room_pin_schedules ADD COLUMN batch_id')) return { meta: { changes: 0 } };
+          if (n.startsWith('ALTER TABLE room_pin_schedules ADD COLUMN batch_id') || n.startsWith('ALTER TABLE room_pin_schedules ADD COLUMN pin_version')) return { meta: { changes: 0 } };
 
           if (n.startsWith("INSERT INTO settings (key, value) VALUES ('internal_departments'")) {
             settingsMap.set('internal_departments', this.args[0]);
@@ -73,7 +73,7 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
             if (failOnInsertCount > 0 && insertAttempts === failOnInsertCount) {
               throw new Error('Simulated DB error mid-batch');
             }
-            const [batch_id, room_id, room_name, pin_type, new_pin, effective_at, created_by, created_at, updated_at] = this.args;
+            const [batch_id, room_id, room_name, pin_type, new_pin, pin_version, effective_at, created_by, created_at, updated_at] = this.args;
             const id = schedSeq++;
             schedules.push({
               id,
@@ -82,6 +82,7 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
               room_name,
               pin_type,
               new_pin,
+              pin_version,
               effective_at,
               status: 'pending',
               applied_at: null,
@@ -107,12 +108,13 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
           }
 
           if (n.startsWith('UPDATE room_pin_schedules SET new_pin = ?')) {
-            const [new_pin, effective_at, pin_type, updated_at, id] = this.args;
+            const [new_pin, effective_at, pin_type, pin_version, updated_at, id] = this.args;
             const row = schedules.find(s => s.id === id && s.status === 'pending');
             if (!row) return { meta: { changes: 0 } };
             row.new_pin = new_pin;
             row.effective_at = effective_at;
             row.pin_type = pin_type;
+            row.pin_version = pin_version;
             row.updated_at = updated_at;
             return { meta: { changes: 1 } };
           }
@@ -227,16 +229,23 @@ function createFullMockD1({ rooms = [], bookings = [], bookingItems = [], settin
             const s = schedules.find(x => x.id === this.args[0]);
             return s ? { id: s.id, new_pin: s.new_pin } : null;
           }
-          if (n.startsWith('SELECT * FROM room_pin_schedules WHERE id = ?')) {
+          if (n.startsWith('SELECT * FROM room_pin_schedules WHERE id = ?') || n.startsWith('SELECT id, new_pin, pin_version, updated_at FROM room_pin_schedules WHERE id = ?')) {
             const s = schedules.find(x => x.id === this.args[0]);
             return s ? { ...s } : null;
           }
-          if (n.startsWith('SELECT new_pin, effective_at FROM room_pin_schedules')) {
+          if (n.startsWith('SELECT new_pin, effective_at FROM room_pin_schedules') || n.startsWith('SELECT id, new_pin, effective_at, status')) {
             const [roomId, pinType, startIso] = this.args;
             const matches = schedules
-              .filter(s => s.room_id === roomId && s.pin_type === pinType && s.status === 'pending' && s.effective_at <= startIso)
+              .filter(s => s.room_id === roomId && s.pin_type === pinType && ['pending', 'failed'].includes(s.status) && s.effective_at <= startIso)
               .sort((a, b) => b.effective_at.localeCompare(a.effective_at) || b.id - a.id);
-            return matches[0] ? { new_pin: matches[0].new_pin, effective_at: matches[0].effective_at } : null;
+            return matches[0] ? { ...matches[0] } : null;
+          }
+          if (n.startsWith('SELECT id, effective_at, status')) {
+            const [roomId, pinType, startIso] = this.args;
+            const matches = schedules
+              .filter(s => s.room_id === roomId && s.pin_type === pinType && s.status === 'applied' && s.effective_at <= startIso)
+              .sort((a, b) => b.effective_at.localeCompare(a.effective_at) || b.id - a.id);
+            return matches[0] ? { ...matches[0] } : null;
           }
           if (n.startsWith('SELECT status, confirmed_group_id, confirmed_group_name FROM staff_line_notification_group')) {
             return staffGroup ? { ...staffGroup } : null;

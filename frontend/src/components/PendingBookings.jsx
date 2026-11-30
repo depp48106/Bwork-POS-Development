@@ -915,12 +915,36 @@ function PendingBookings({ settings, sysAlert, sysConfirm, onNavigateToBook, tar
         }
       });
       const data = await res.json();
-      if (res.ok && data.success) {
-        if (data.line_sent) {
-          await sysAlert(`ส่งรหัสผ่านเข้าห้อง (PIN: ${data.pin_code}) เข้า LINE OA ของลูกค้าเรียบร้อยแล้ว!`);
-        } else {
-          await sysAlert(`ลูกค้ารายนี้ไม่ได้เชื่อมต่อ LINE OA (จองผ่านหน้าเว็บทั่วไป)\n\nรหัสผ่านเข้าห้อง: ${data.pin_code}\n\nเจ้าหน้าที่สามารถแจ้งรหัส PIN นี้ให้ลูกค้าที่หน้าเคาน์เตอร์ได้โดยตรงครับ`);
+      const roomPins = Array.isArray(data.room_pins) ? data.room_pins : [];
+      const formatRoomPinsList = () => {
+        if (roomPins.length > 1) {
+          return roomPins.map(rp => `• ${rp.room_name || `ห้อง #${rp.room_id}`}: ${rp.overdue_unapplied ? 'รอตรวจสอบตัวล็อกประตูจริง' : (rp.pin_code || 'ยังไม่ได้ตั้งค่ารหัส')}`).join('\n');
         }
+        if (roomPins.length === 1) {
+          const rp = roomPins[0];
+          return `${rp.room_name || `ห้อง #${rp.room_id}`}: ${rp.overdue_unapplied ? 'รอตรวจสอบตัวล็อกประตูจริง' : (rp.pin_code || 'ยังไม่ได้ตั้งค่ารหัส')}`;
+        }
+        return data.pin_code ? `PIN: ${data.pin_code}` : '-';
+      };
+      const overdueBanner = Array.isArray(data.overdue_warnings) && data.overdue_warnings.length > 0
+        ? `\n\n⚠️ คำเตือนกำหนดการเปลี่ยนรหัส:\n• ${data.overdue_warnings.join('\n• ')}`
+        : '';
+
+      if (data.code === 'ERR_OVERDUE_PIN_SCHEDULE') {
+        await sysAlert(
+          `⚠️ ยังไม่สามารถส่งหรือแสดงรหัสที่ยังยืนยันไม่ได้\n\n${data.error || ''}\n\nสถานะแต่ละห้อง:\n${formatRoomPinsList()}${overdueBanner}`
+        );
+      } else if (res.ok && data.success) {
+        if (data.line_sent) {
+          const histNote = data.history_recorded === false ? '\n\n(หมายเหตุ: บันทึกประวัติไม่สำเร็จ แต่ส่ง LINE OA สำเร็จแล้ว ไม่ต้องกดส่งซ้ำ)' : '';
+          await sysAlert(`ส่งรหัสผ่านเข้าห้องเข้า LINE OA ของลูกค้าเรียบร้อยแล้ว!\n\n${formatRoomPinsList()}${overdueBanner}${histNote}`);
+        } else {
+          await sysAlert(`ลูกค้ารายนี้ไม่ได้เชื่อมต่อ LINE OA (จองผ่านหน้าเว็บทั่วไป)\n\nรหัสผ่านเข้าห้อง:\n${formatRoomPinsList()}${overdueBanner}\n\nเจ้าหน้าที่สามารถแจ้งรหัส PIN นี้ให้ลูกค้าที่หน้าเคาน์เตอร์ได้โดยตรงครับ`);
+        }
+      } else if (roomPins.length > 0 || data.pin_code) {
+        await sysAlert(
+          `${data.error || 'ไม่สามารถส่งรหัสผ่านเข้า LINE OA ได้'}\n\nรหัสผ่านที่ระบบเลือกสำหรับรายการจองนี้:\n${formatRoomPinsList()}${overdueBanner}\n\n(ผลการส่ง LINE OA: ไม่สำเร็จ — เจ้าหน้าที่สามารถแจ้งรหัสให้ลูกค้าที่หน้าเคาน์เตอร์หรือลองส่งใหม่ได้)`
+        );
       } else {
         await sysAlert('' + (data.error || 'ไม่สามารถส่งรหัสผ่านได้ กรุณาตรวจสอบสถานะการเชื่อมต่อ'));
       }
