@@ -606,6 +606,16 @@
   background-color: rgba(255, 255, 255, 0.22);
 }
 
+.staff-cal-day__badge--closed {
+  color: #475569;
+  background-color: #e2e8f0;
+}
+
+.staff-cal-day--selected .staff-cal-day__badge--closed {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
 .staff-cal-day--past {
   opacity: 1;
   background-color: #f8fafc !important;
@@ -753,6 +763,16 @@
   background-color: #fbfbfc;
 }
 
+.staff-room-card--closed,
+.staff-room-card--past {
+  opacity: 0.8;
+  background-color: #f8fafc;
+}
+
+.staff-expanded-panel__sub--badge {
+  margin-top: 4px;
+}
+
 .staff-room-card__img-wrap {
   position: relative;
   width: 100%;
@@ -857,6 +877,18 @@
 
 .staff-status-dot--full {
   background-color: var(--staff-red);
+}
+
+.staff-status-badge--closed,
+.staff-status-badge--past {
+  background-color: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.staff-status-dot--closed,
+.staff-status-dot--past {
+  background-color: #64748b;
 }
 
 .staff-room-card__ranges {
@@ -1013,6 +1045,18 @@
   background-color: var(--staff-red-bg);
   color: var(--staff-red);
   border: 1px solid #fecaca;
+}
+
+.staff-legend-badge--closed {
+  background-color: #e2e8f0;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.staff-alert--muted {
+  background-color: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
 }
 
 .staff-legend-dot {

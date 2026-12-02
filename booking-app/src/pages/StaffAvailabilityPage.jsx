@@ -22,6 +22,13 @@ import {
 } from '../../../shared/roomAvailability.mjs';
 import { API_BASE } from '../apiConfig.js';
 import { getRoomImageUrl } from '../utils/roomImageHelper';
+import {
+  STAFF_STATUS_LABELS,
+  getStaffBangkokClock,
+  evaluateStaffRoomDayAvailability,
+  evaluateStaffCalendarDayState,
+  validateStaffBookingTimeWindow
+} from '../utils/staffAvailabilityState.mjs';
 import './StaffAvailabilityPage.css';
 
 // Internal Builtland departments
@@ -86,29 +93,6 @@ function sortRoomsByNumber(roomList) {
     if (keyA.sub !== keyB.sub) return keyA.sub - keyB.sub;
     return keyA.name.localeCompare(keyB.name, 'th');
   });
-}
-
-function bangkokToday() {
-  const now = new Date();
-  const bangkok = new Date(now.getTime() + 7 * 60 * 60 * 1000);
-  return bangkok.toISOString().slice(0, 10);
-}
-
-function getBangkokCurrentMinutes() {
-  const now = new Date();
-  const bangkok = new Date(now.getTime() + 7 * 60 * 60 * 1000);
-  return bangkok.getUTCHours() * 60 + bangkok.getUTCMinutes();
-}
-
-// Current Bangkok time helper (wall-clock Asia/Bangkok)
-function getBangkokNow() {
-  const now = new Date();
-  const bangkok = new Date(now.getTime() + 7 * 60 * 60 * 1000);
-  const iso = bangkok.toISOString();
-  const dateStr = iso.slice(0, 10);
-  const timeStr = iso.slice(11, 16);
-  const currentIso = `${dateStr}T${timeStr}:00`;
-  return { now, bangkok, dateStr, timeStr, currentIso };
 }
 
 // Booker type resolution helper (customer_type takes strict priority over booking_channel/source)
@@ -228,9 +212,13 @@ function getStaffAuthToken() {
 }
 
 export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
-  const today = bangkokToday();
-  const todayMonthKey = today.slice(0, 7);
-  const [currentMonthKey, setCurrentMonthKey] = useState(() => todayMonthKey);
+  // Live Asia/Bangkok clock timestamp (ticks periodically and on tab focus so calendar & cards stay in sync past cutoff)
+  const [bangkokNowMs, setBangkokNowMs] = useState(() => Date.now());
+  const bangkokClock = useMemo(() => getStaffBangkokClock(bangkokNowMs), [bangkokNowMs]);
+  const today = bangkokClock.dateIso;
+  const todayMonthKey = bangkokClock.monthKey;
+  const bangkokNowIso = bangkokClock.currentIso;
+  const [currentMonthKey, setCurrentMonthKey] = useState(() => getStaffBangkokClock().monthKey);
 
   // Selected date for inline week accordion (null = collapsed initially)
   const [selectedDate, setSelectedDate] = useState(null);
@@ -293,14 +281,12 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
 
   // Data fetching states
   const [requestVersion, setRequestVersion] = useState(0);
-  // Current Bangkok wall-clock ISO for time-based status calculations
-  const [bangkokNowIso, setBangkokNowIso] = useState(() => getBangkokNow().currentIso);
 
-  // 1-minute interval ticker to recalculate status while page is open
+  // 15-second interval ticker to recalculate booking cutoff & status while page stays open
   useEffect(() => {
     const timer = setInterval(() => {
-      setBangkokNowIso(getBangkokNow().currentIso);
-    }, 60000);
+      setBangkokNowMs(Date.now());
+    }, 15000);
     return () => clearInterval(timer);
   }, []);
 
@@ -308,12 +294,12 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        setBangkokNowIso(getBangkokNow().currentIso);
+        setBangkokNowMs(Date.now());
         setRequestVersion(v => v + 1);
       }
     };
     const handleFocus = () => {
-      setBangkokNowIso(getBangkokNow().currentIso);
+      setBangkokNowMs(Date.now());
       setRequestVersion(v => v + 1);
     };
 
@@ -476,48 +462,19 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
     return getRoomAvailabilityForDay(dateStr, bookings, bufferMins);
   };
 
-  // Rooms list with availability for the currently selected date
+  // Rooms list with availability for the currently selected date (synchronized with live Bangkok clock)
   const selectedDayRooms = useMemo(() => {
     if (!selectedDate || !rooms.length) return [];
-    const isPastDate = selectedDate < today;
-    const isToday = selectedDate === today;
-    const curMins = isToday ? getBangkokCurrentMinutes() : 0;
-    const nextFutureMins = Math.ceil((curMins + 1) / 30) * 30;
 
     return rooms.map(rm => {
       const dayAvail = calculateDayAvailability(selectedDate, rm.id);
-      let ranges = dayAvail.ranges;
-      let status = dayAvail.status;
-
-      if (isToday) {
-        // Filter out rounds that have already started according to Bangkok time
-        const futureRanges = [];
-        for (const r of ranges) {
-          const [sH, sM] = r.start.split(':').map(Number);
-          const [eH, eM] = r.end.split(':').map(Number);
-          const rStartMins = sH * 60 + sM;
-          const rEndMins = eH * 60 + eM;
-
-          if (rEndMins <= nextFutureMins) {
-            continue; // Range completely passed
-          }
-          const effStart = rStartMins < nextFutureMins
-            ? `${String(Math.floor(nextFutureMins / 60)).padStart(2, '0')}:${String(nextFutureMins % 60).padStart(2, '0')}`
-            : r.start;
-          futureRanges.push({ start: effStart, end: r.end });
-        }
-        ranges = futureRanges;
-        status = ranges.length === 0 ? 'full' : (ranges.length === 1 && ranges[0].start === '08:00' && ranges[0].end === '18:00' ? 'free' : 'partial');
-      }
-
+      const evaluated = evaluateStaffRoomDayAvailability(selectedDate, dayAvail, bangkokClock);
       return {
         ...rm,
-        status,
-        ranges,
-        isPastDate
+        ...evaluated
       };
     });
-  }, [selectedDate, rooms, availabilityData, today]);
+  }, [selectedDate, rooms, availabilityData, bangkokClock]);
 
   // Today's Bookings list (strictly pinned to bangkokToday() regardless of calendar date/month selection)
   const todayBookings = useMemo(() => {
@@ -554,7 +511,7 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
     return list;
   }, [todayAvailabilityData, availabilityData, currentMonthKey, todayMonthKey, today, roomMap, bangkokNowIso]);
 
-  // Build calendar weeks (chunks of 7)
+  // Build calendar weeks (chunks of 7) using the exact same Bangkok cutoff & room rules as cards
   const calendarWeeks = useMemo(() => {
     if (!month) return [];
     const daysInMonth = month.days;
@@ -566,20 +523,14 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
     }
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = roomDay(currentMonthKey, d);
-      const isPast = dateStr < today;
-      let freeRoomsCount = 0;
-      if (rooms.length > 0 && availabilityData) {
-        for (const rm of rooms) {
-          const avail = calculateDayAvailability(dateStr, rm.id);
-          if (avail.status !== 'full') freeRoomsCount++;
-        }
-      }
+      const rawRoomAvails = (rooms.length > 0 && availabilityData)
+        ? rooms.map(rm => calculateDayAvailability(dateStr, rm.id))
+        : [];
+      const dayState = evaluateStaffCalendarDayState(dateStr, rawRoomAvails, bangkokClock);
       cells.push({
         dayNumber: d,
         date: dateStr,
-        isToday: dateStr === today,
-        isPast,
-        freeRoomsCount
+        ...dayState
       });
     }
 
@@ -588,7 +539,7 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
       weeks.push(cells.slice(i, i + 7));
     }
     return weeks;
-  }, [month, currentMonthKey, rooms, availabilityData, today]);
+  }, [month, currentMonthKey, rooms, availabilityData, bangkokClock]);
 
   // Booked events mapped by day for POS monthly calendar view
   const monthEventsByDay = useMemo(() => {
@@ -658,9 +609,12 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
 
   const currentInterval = activeIntervals[selectedIntervalIndex] || activeIntervals[0] || null;
 
-  // Time slots within current interval
+  // Time slots within current interval (recalculated live with Bangkok clock)
   const availableTimeSlots = useMemo(() => {
-    if (!currentInterval) return { startTimes: [], endTimes: [] };
+    if (!currentInterval || !selectedDate) return { startTimes: [], endTimes: [] };
+    if (selectedDate < today || (selectedDate === today && bangkokClock.isTodayBookingClosed)) {
+      return { startTimes: [], endTimes: [] };
+    }
     const [startH, startM] = currentInterval.start.split(':').map(Number);
     const [endH, endM] = currentInterval.end.split(':').map(Number);
 
@@ -669,9 +623,7 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
 
     let minStartMins = startTotal;
     if (selectedDate === today) {
-      const curMins = getBangkokCurrentMinutes();
-      const nextFutureMins = Math.ceil((curMins + 1) / 30) * 30;
-      minStartMins = Math.max(startTotal, nextFutureMins);
+      minStartMins = Math.max(startTotal, bangkokClock.nextFutureMins);
     }
 
     const startTimes = [];
@@ -682,7 +634,7 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
     }
 
     let endTimes = [];
-    if (startTime) {
+    if (startTime && startTimes.includes(startTime)) {
       const [curSH, curSM] = startTime.split(':').map(Number);
       const curSTotal = curSH * 60 + curSM;
       for (let t = curSTotal + 30; t <= endTotal; t += 30) {
@@ -693,7 +645,19 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
     }
 
     return { startTimes, endTimes };
-  }, [currentInterval, startTime, selectedDate, today]);
+  }, [currentInterval, startTime, selectedDate, today, bangkokClock]);
+
+  // Live modal notice if clock crosses cutoff or selected slot passes while modal is open
+  const modalTimeNotice = useMemo(() => {
+    if (!bookingModalRoom || !selectedDate) return null;
+    if (selectedDate < today) return STAFF_STATUS_LABELS.PAST_DATE;
+    if (selectedDate === today && bangkokClock.isTodayBookingClosed) return STAFF_STATUS_LABELS.CLOSED_TODAY;
+    if (selectedDate === today) {
+      if (availableTimeSlots.startTimes.length === 0) return STAFF_STATUS_LABELS.SLOT_PASSED;
+      if (startTime && !availableTimeSlots.startTimes.includes(startTime)) return STAFF_STATUS_LABELS.SLOT_PASSED;
+    }
+    return null;
+  }, [bookingModalRoom, selectedDate, today, bangkokClock, availableTimeSlots.startTimes, startTime]);
 
   // Reset or initialize start/end time when booking room or interval changes
   useEffect(() => {
@@ -766,8 +730,9 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
 
   // Open booking popup for room
   const handleOpenBookingModal = (roomItem) => {
-    if (selectedDate < today) return;
-    if (roomItem.status === 'full' || !roomItem.ranges?.length) return;
+    if (!selectedDate || selectedDate < today) return;
+    if (selectedDate === today && bangkokClock.isTodayBookingClosed) return;
+    if (roomItem.status === 'full' || roomItem.status === 'closed_today' || roomItem.status === 'past' || !roomItem.ranges?.length) return;
     setBookingError(null);
     setBookingSuccess(null);
     setSelectedIntervalIndex(0);
@@ -784,22 +749,19 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
   // Handle booking form submission
   const handleBookingSubmit = async (e) => {
     e.preventDefault();
+    const nowMs = Date.now();
+    const freshClock = getStaffBangkokClock(nowMs);
+    setBangkokNowMs(nowMs);
+
+    const timeCheck = validateStaffBookingTimeWindow(selectedDate, startTime, endTime, freshClock);
+    if (!timeCheck.ok) {
+      setBookingError(timeCheck.message);
+      return;
+    }
+
     if (!bookingModalRoom || !selectedDate || !startTime || !endTime || !customerName.trim() || !department.trim()) {
       setBookingError('กรุณากรอกข้อมูลให้ครบถ้วน');
       return;
-    }
-
-    if (selectedDate < today) {
-      setBookingError('ไม่สามารถจองวันที่ผ่านมาแล้วได้');
-      return;
-    }
-
-    if (selectedDate === today) {
-      const [sH, sM] = startTime.split(':').map(Number);
-      if (sH * 60 + sM <= getBangkokCurrentMinutes()) {
-        setBookingError('รอบเวลานี้ได้เริ่มไปแล้ว กรุณาเลือกรอบเวลาถัดไป');
-        return;
-      }
     }
 
     // Client-side overlap + fixed 30-min cleaning buffer check
@@ -1425,8 +1387,14 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                             }
 
                             const isSelected = cell.date === selectedDate;
-                            const hasFree = cell.freeRoomsCount > 0;
                             const isPast = cell.isPast || cell.date < today;
+                            const isClosedToday = !isPast && cell.isClosedToday;
+                            const hasFree = !isPast && !isClosedToday && cell.freeRoomsCount > 0;
+                            const badgeModifier = isClosedToday
+                              ? 'staff-cal-day__badge--closed'
+                              : hasFree
+                                ? 'staff-cal-day__badge--free'
+                                : 'staff-cal-day__badge--full';
 
                             return (
                               <button
@@ -1434,11 +1402,13 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                                 key={cell.date}
                                 disabled={isPast}
                                 data-staff-cal-date={cell.date}
-                                className={`staff-cal-day ${cell.isToday ? 'staff-cal-day--today' : ''} ${isSelected ? 'staff-cal-day--selected' : ''} ${isPast ? 'staff-cal-day--past' : ''}`}
+                                data-staff-cal-state={cell.state}
+                                className={`staff-cal-day ${cell.isToday ? 'staff-cal-day--today' : ''} ${isSelected ? 'staff-cal-day--selected' : ''} ${isPast ? 'staff-cal-day--past' : ''} ${isClosedToday ? 'staff-cal-day--closed' : ''}`}
                                 aria-pressed={isSelected}
                                 aria-expanded={isSelected}
                                 aria-current={cell.isToday ? 'date' : undefined}
-                                aria-label={`${dateFormat.format(new Date(cell.date))} ${isPast ? '(ผ่านมาแล้ว)' : hasFree ? `ว่าง ${cell.freeRoomsCount} ห้อง` : 'ห้องเต็ม'}`}
+                                title={isClosedToday ? STAFF_STATUS_LABELS.CLOSED_TODAY : undefined}
+                                aria-label={`${dateFormat.format(new Date(cell.date))} ${cell.ariaStatus}`}
                                 onClick={() => handleToggleDate(cell.date)}
                               >
                                 <span className="staff-cal-day__num">{cell.dayNumber}</span>
@@ -1450,8 +1420,8 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                                     </svg>
                                   </span>
                                 ) : (
-                                  <span className={`staff-cal-day__badge ${hasFree ? 'staff-cal-day__badge--free' : 'staff-cal-day__badge--full'}`}>
-                                    {hasFree ? `${cell.freeRoomsCount} ห้อง` : 'เต็ม'}
+                                  <span className={`staff-cal-day__badge ${badgeModifier}`}>
+                                    {cell.badgeLabel}
                                   </span>
                                 )}
                               </button>
@@ -1473,9 +1443,25 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                                     <h3 className="staff-expanded-panel__date">
                                       {dateFormat.format(new Date(selectedDate))}
                                     </h3>
-                                    <p className="staff-expanded-panel__sub">
-                                      สถานะห้องประชุม ({selectedDayRooms.filter(r => r.status !== 'full').length} ห้องว่าง จากทั้งหมด {selectedDayRooms.length} ห้อง)
-                                    </p>
+                                    {selectedDate < today ? (
+                                      <div className="staff-expanded-panel__sub staff-expanded-panel__sub--badge">
+                                        <span className="staff-status-badge staff-status-badge--past">
+                                          <span className="staff-status-dot staff-status-dot--past" />
+                                          <span>{STAFF_STATUS_LABELS.PAST_DATE}</span>
+                                        </span>
+                                      </div>
+                                    ) : selectedDate === today && bangkokClock.isTodayBookingClosed ? (
+                                      <div className="staff-expanded-panel__sub staff-expanded-panel__sub--badge">
+                                        <span className="staff-status-badge staff-status-badge--closed">
+                                          <span className="staff-status-dot staff-status-dot--closed" />
+                                          <span>{STAFF_STATUS_LABELS.CLOSED_TODAY}</span>
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <p className="staff-expanded-panel__sub">
+                                        สถานะห้องประชุม ({selectedDayRooms.filter(r => r.status === 'free' || r.status === 'partial').length} ห้องว่าง จากทั้งหมด {selectedDayRooms.length} ห้อง)
+                                      </p>
+                                    )}
                                   </div>
                                 </div>
                                 <button
@@ -1508,13 +1494,16 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                               <div className="staff-rooms-grid">
                                 {selectedDayRooms.map((rm) => {
                                   const isFull = rm.status === 'full';
+                                  const isClosedToday = rm.status === 'closed_today';
+                                  const isPastRoom = rm.status === 'past';
                                   const imageUrl = getRoomImageUrl(rm.image_url);
 
                                   return (
                                     <div
                                       key={rm.id}
                                       data-room-id={rm.id}
-                                      className={`staff-room-card ${isFull ? 'staff-room-card--full' : ''}`}
+                                      data-room-status={rm.status}
+                                      className={`staff-room-card ${isFull ? 'staff-room-card--full' : ''} ${isClosedToday ? 'staff-room-card--closed' : ''} ${isPastRoom ? 'staff-room-card--past' : ''}`}
                                     >
                                       {/* Room Image / Neutral Fallback Placeholder */}
                                       <div className="staff-room-card__img-wrap">
@@ -1555,19 +1544,31 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                                           {rm.status === 'free' && (
                                             <div className="staff-status-badge staff-status-badge--free">
                                               <span className="staff-status-dot staff-status-dot--free" />
-                                              <span>ว่างทั้งวัน (08:00–18:00 น.)</span>
+                                              <span>{STAFF_STATUS_LABELS.FREE_ALL_DAY}</span>
                                             </div>
                                           )}
                                           {rm.status === 'partial' && (
                                             <div className="staff-status-badge staff-status-badge--partial">
                                               <span className="staff-status-dot staff-status-dot--partial" />
-                                              <span>ว่างบางช่วง</span>
+                                              <span>{STAFF_STATUS_LABELS.PARTIAL}</span>
+                                            </div>
+                                          )}
+                                          {rm.status === 'closed_today' && (
+                                            <div className="staff-status-badge staff-status-badge--closed">
+                                              <span className="staff-status-dot staff-status-dot--closed" />
+                                              <span>{STAFF_STATUS_LABELS.CLOSED_TODAY}</span>
+                                            </div>
+                                          )}
+                                          {rm.status === 'past' && (
+                                            <div className="staff-status-badge staff-status-badge--past">
+                                              <span className="staff-status-dot staff-status-dot--past" />
+                                              <span>{STAFF_STATUS_LABELS.PAST_DATE}</span>
                                             </div>
                                           )}
                                           {rm.status === 'full' && (
                                             <div className="staff-status-badge staff-status-badge--full">
                                               <span className="staff-status-dot staff-status-dot--full" />
-                                              <span>ห้องเต็มตลอดช่วงเปิดให้จอง</span>
+                                              <span>{STAFF_STATUS_LABELS.FULL_REMAINING}</span>
                                             </div>
                                           )}
                                         </div>
@@ -1588,13 +1589,17 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
 
                                         {/* Card Action Button */}
                                         <div className="staff-room-card__footer">
-                                          {selectedDate < today ? (
-                                            <button type="button" className="staff-btn staff-btn--disabled" disabled title="วันที่ผ่านมาแล้ว ไม่สามารถจองย้อนหลังได้">
-                                              วันที่ผ่านมาแล้ว
+                                          {isPastRoom ? (
+                                            <button type="button" className="staff-btn staff-btn--disabled" disabled title="วันที่เลือกผ่านไปแล้ว ไม่สามารถจองย้อนหลังได้">
+                                              {STAFF_STATUS_LABELS.PAST_DATE}
+                                            </button>
+                                          ) : isClosedToday ? (
+                                            <button type="button" className="staff-btn staff-btn--disabled" disabled title={STAFF_STATUS_LABELS.CLOSED_TODAY}>
+                                              {STAFF_STATUS_LABELS.CLOSED_TODAY}
                                             </button>
                                           ) : isFull ? (
                                             <button type="button" className="staff-btn staff-btn--disabled" disabled>
-                                              {selectedDate === today && (!rm.ranges || rm.ranges.length === 0) ? 'หมดเวลาจองวันนี้' : 'ห้องเต็ม'}
+                                              {STAFF_STATUS_LABELS.FULL_BUTTON}
                                             </button>
                                           ) : (
                                             <button
@@ -1602,7 +1607,7 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                                               className="staff-btn staff-btn--primary staff-btn--full"
                                               onClick={() => handleOpenBookingModal(rm)}
                                             >
-                                              จองห้องประชุม
+                                              {STAFF_STATUS_LABELS.BOOK_BUTTON}
                                             </button>
                                           )}
                                         </div>
@@ -1628,6 +1633,10 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                   <div className="staff-legend-item">
                     <span className="staff-legend-badge staff-legend-badge--full">เต็ม</span>
                     <span>ห้องเต็มทุกห้อง</span>
+                  </div>
+                  <div className="staff-legend-item">
+                    <span className="staff-legend-badge staff-legend-badge--closed">{STAFF_STATUS_LABELS.CLOSED_TODAY_BADGE}</span>
+                    <span>{STAFF_STATUS_LABELS.CLOSED_TODAY}</span>
                   </div>
                   <div className="staff-legend-item">
                     <span className="staff-legend-dot staff-legend-dot--today" />
@@ -1682,6 +1691,16 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
 
             {/* Modal Body / Scrollable Form */}
             <div className="staff-modal-body">
+              {/* Live Bangkok time-window notice if cutoff or selected slot passes while modal is open */}
+              {modalTimeNotice && (
+                <div className="staff-alert staff-alert--muted" role="status">
+                  <Clock size={20} className="staff-alert__icon" />
+                  <div>
+                    <strong>{modalTimeNotice}</strong>
+                  </div>
+                </div>
+              )}
+
               {/* Conflict / Overlap or Validation Error Alert */}
               {bookingError && (
                 <div className="staff-alert staff-alert--error" role="alert">
@@ -1815,7 +1834,7 @@ export default function StaffAvailabilityPage({ onNavigateToPos = null } = {}) {
                   <button
                     type="submit"
                     className="staff-btn staff-btn--primary staff-btn--submit"
-                    disabled={submitting || !startTime || !endTime}
+                    disabled={submitting || !startTime || !endTime || Boolean(modalTimeNotice)}
                   >
                     {submitting ? 'กำลังบันทึกการจอง…' : 'จองห้องประชุม'}
                   </button>
