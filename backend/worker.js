@@ -6862,16 +6862,18 @@ export default {
         const { results: bookings } = await env.DB.prepare(query).bind(...params).all();
 
         if (bookings && bookings.length > 0) {
+          const { queryAllByIdChunks } = await import('./d1QueryHelpers.mjs');
           const bookingIds = bookings.map(b => b.id);
-          const placeholders = bookingIds.map(() => '?').join(',');
-          const { results: items } = await env.DB.prepare(
-            `SELECT bi.*, r.name as room_name, r.description as room_description, r.capacity as room_capacity, s.name as service_name, s.category as service_category
+          const items = await queryAllByIdChunks(
+            env.DB,
+            (placeholders) => `SELECT bi.*, r.name as room_name, r.description as room_description, r.capacity as room_capacity, s.name as service_name, s.category as service_category
              FROM booking_items bi
              LEFT JOIN rooms r ON bi.room_id = r.id
              LEFT JOIN services s ON bi.service_id = s.id
              WHERE bi.booking_id IN (${placeholders})
-             ORDER BY bi.id ASC`
-          ).bind(...bookingIds).all();
+             ORDER BY bi.id ASC`,
+            bookingIds
+          );
 
           const itemsMap = {};
           (items || []).forEach(it => {
@@ -6880,12 +6882,14 @@ export default {
           });
 
           try {
-            const { results: slipRows } = await env.DB.prepare(
-              `SELECT id, booking_id, slip_image_url, trans_ref, verification_status, amount, bank_name, rejection_reason, created_at as rejection_time
+            const slipRows = await queryAllByIdChunks(
+              env.DB,
+              (placeholders) => `SELECT id, booking_id, slip_image_url, trans_ref, verification_status, amount, bank_name, rejection_reason, created_at as rejection_time
                FROM slip_verifications
                WHERE booking_id IN (${placeholders})
-               ORDER BY id DESC`
-            ).bind(...bookingIds).all();
+               ORDER BY id DESC`,
+              bookingIds
+            );
 
             const slipByBookingId = {};
             (slipRows || []).forEach(s => {
