@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { LayoutDashboard, ShoppingCart, History, Settings, LogOut, Moon, Sun, Key, Sliders, Home, Coffee, User, Lock, ChevronDown, ChevronRight, ChevronLeft, Database, KeyRound, X, Users, Cloud, Map, Clock, FileText, Receipt, Menu, Trash2, Package, Bell, CheckCircle2, Calendar, AlertCircle, Tag, LifeBuoy } from 'lucide-react';
+import { LayoutDashboard, ShoppingCart, History, Settings, LogOut, Moon, Sun, Key, Sliders, Home, Coffee, User, Lock, ChevronDown, ChevronRight, ChevronLeft, Database, KeyRound, X, Users, Cloud, Map, Clock, FileText, Receipt, Menu, Trash2, Package, Bell, CheckCircle2, Calendar, AlertCircle, Tag, LifeBuoy, Snowflake } from 'lucide-react';
 import BookingPOS from './components/BookingPOS';
 import Dashboard from './components/Dashboard';
 import HistoryLog from './components/History';
@@ -20,6 +20,68 @@ import NotificationCenter from './components/NotificationCenter';
 import StaffAvailabilityPage from './pages/StaffAvailabilityPage';
 import LiveToastContainer from './components/LiveToastContainer';
 import { authManager } from './authManager';
+import { getInitialFestiveThemeState, saveFestiveThemePreference } from './utils/seasonalTheme';
+import FestiveSnowOverlay from './components/FestiveSnowOverlay';
+
+function FestiveSantaHat({ className = '' }) {
+  return (
+    <span className={`festive-santa-hat ${className}`.trim()} data-testid="festive-santa-hat" aria-hidden="true">
+      <svg viewBox="0 0 46 36" width="26" height="20" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="santaVelvetRed" x1="6" y1="6" x2="34" y2="26" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#ef4444" />
+            <stop offset="52%" stopColor="#c81e1e" />
+            <stop offset="100%" stopColor="#7f1d1d" />
+          </linearGradient>
+          <linearGradient id="santaVelvetFold" x1="28" y1="8" x2="40" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#b91c1c" />
+            <stop offset="100%" stopColor="#7f1d1d" />
+          </linearGradient>
+          <linearGradient id="santaFurTrim" x1="16" y1="21" x2="16" y2="31" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="72%" stopColor="#f1f5f9" />
+            <stop offset="100%" stopColor="#cbd5e1" />
+          </linearGradient>
+          <radialGradient id="santaPomPom" cx="40%" cy="35%" r="65%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="70%" stopColor="#f1f5f9" />
+            <stop offset="100%" stopColor="#cbd5e1" />
+          </radialGradient>
+        </defs>
+        {/* Soft contact shadow where hat drapes onto active menu corner */}
+        <ellipse cx="17" cy="29.5" rx="13.5" ry="2.6" fill="rgba(15, 23, 42, 0.22)" />
+        {/* Drooping folded velvet tip (weighted downward on right) */}
+        <path
+          d="M27.5 6.8 C33.5 7.2, 38.2 12.2, 38.6 19.4 C36.2 18.8, 33.4 17.5, 31.2 14.5 C29.8 12.6, 28.2 10.6, 27.5 6.8 Z"
+          fill="url(#santaVelvetFold)"
+        />
+        {/* Curved plush red velvet crown */}
+        <path
+          d="M6.2 24.4 C7.4 13.8, 15.8 5.2, 26.8 6.4 C31.6 7.0, 34.4 10.4, 34.8 14.2 C30.6 12.6, 27.8 15.0, 26.4 23.6 Z"
+          fill="url(#santaVelvetRed)"
+        />
+        {/* Velvet fabric sheen highlight */}
+        <path
+          d="M11.4 19.6 C13.2 12.8, 18.8 8.8, 25.4 8.8"
+          stroke="rgba(254, 202, 202, 0.42)"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+        />
+        {/* Fluffy scalloped white fur trim */}
+        <path
+          d="M4.2 26.2 C2.8 26.0, 2.5 23.2, 4.8 22.6 C5.8 20.8, 9.2 20.6, 10.8 22.0 C12.4 20.4, 16.4 20.4, 18.0 21.8 C19.8 20.4, 23.6 20.6, 25.0 22.2 C27.2 21.6, 29.2 23.2, 28.4 25.6 C29.2 27.6, 27.2 29.6, 24.8 29.2 C23.0 30.2, 19.8 30.2, 18.0 29.2 C16.0 30.4, 12.4 30.4, 10.4 29.2 C8.2 30.0, 5.0 29.4, 4.2 26.2 Z"
+          fill="url(#santaFurTrim)"
+          stroke="rgba(148, 163, 184, 0.45)"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+        {/* Fluffy white pom-pom at drooping tip */}
+        <circle cx="38.8" cy="21.4" r="4.6" fill="url(#santaPomPom)" stroke="rgba(148, 163, 184, 0.45)" strokeWidth="0.7" />
+        <circle cx="37.2" cy="19.8" r="1.7" fill="rgba(255, 255, 255, 0.85)" />
+      </svg>
+    </span>
+  );
+}
 
 // Release Feature Gate: Support Tickets feature is excluded from this production release
 const ENABLE_SUPPORT_TICKETS = false;
@@ -36,6 +98,7 @@ function App() {
   const [posTargetView, setPosTargetView] = useState(null);
   const [showBasecampQuotaModal, setShowBasecampQuotaModal] = useState(false);
   const [theme, setTheme] = useState('light');
+  const [festiveEnabled, setFestiveEnabled] = useState(() => getInitialFestiveThemeState());
   const [activeSettingsSubTab, setActiveSettingsSubTab] = useState('manage');
 
   const handleNavigateFromHome = (tab, options = {}) => {
@@ -540,6 +603,14 @@ function App() {
     localStorage.setItem('pos_theme', nextTheme);
   };
 
+  const toggleFestiveTheme = () => {
+    setFestiveEnabled((prev) => {
+      const next = !prev;
+      saveFestiveThemePreference(next);
+      return next;
+    });
+  };
+
   const handleClearHistory = async () => {
     const confirmClear = await customConfirm(
       "คุณต้องการล้างประวัติการใช้งานทั้งหมด (ประวัติการจองและประวัติใบเสนอราคา) หรือไม่?\n\n*คำเตือน: ข้อมูลประวัติการใช้งานทั้งหมดจะถูกลบถาวร แต่ข้อมูลสินค้าและห้องประชุมในคลังจะไม่ได้รับผลกระทบใดๆ"
@@ -662,6 +733,11 @@ function App() {
           {theme === 'light' ? <Moon size={20} style={{ color: 'var(--text-main)' }} /> : <Sun size={20} style={{ color: '#fbbf24' }} />}
         </button>
 
+        {/* Seasonal Snowfall + 6-point rotating crystals on Login screen (respects saved toggle from frame 1) */}
+        {festiveEnabled && (
+          <FestiveSnowOverlay key="login" theme={theme} includeCrystals />
+        )}
+
         {/* Glowing Orbs */}
         <div className="bg-glow-orb-1" style={{ zIndex: 3 }}></div>
         <div className="bg-glow-orb-2" style={{ zIndex: 3 }}></div>
@@ -669,7 +745,10 @@ function App() {
         {/* Centered Login Card */}
         <div className="login-card" style={{ zIndex: 4, border: '1px solid var(--glass-border)', boxShadow: 'var(--glass-shadow)', maxWidth: '440px', width: '100%', padding: '36px 32px' }}>
           <div className="login-logo-container">
-            <img src="/BWORK-LOGO.png" alt="Bwork Logo" style={{ width: '80px', height: '80px', borderRadius: '20px', objectFit: 'contain', backgroundColor: '#ffffff', padding: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.05)' }} />
+            <div className="festive-logo-wrap">
+              {festiveEnabled && <FestiveSantaHat className="festive-santa-hat--login-logo" />}
+              <img src="/BWORK-LOGO.png" alt="Bwork Logo" style={{ width: '80px', height: '80px', borderRadius: '20px', objectFit: 'contain', backgroundColor: '#ffffff', padding: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.05)' }} />
+            </div>
           </div>
           <h2 className="login-title" style={{ marginTop: '16px', fontSize: '1.65rem', fontWeight: 800 }}>Bwork POS</h2>
           <p className="login-subtitle" style={{ marginBottom: '18px' }}>ระบบบริหารจัดการจุดขายและห้องประชุม</p>
@@ -738,10 +817,20 @@ function App() {
       {/* Liquid Glass Transition Overlay */}
       {isTransitioning && (
         <div className={`liquid-glass-overlay ${fadeClass}`}>
-          <div className="liquid-logo-container">
+          <div className="liquid-logo-container" style={{ position: 'relative', overflow: 'visible' }}>
+            {festiveEnabled && <FestiveSantaHat className="festive-santa-hat--loading-logo" />}
             <img src="/BWORK-LOGO.png" alt="Logo" />
           </div>
         </div>
+      )}
+
+      {/* Seasonal Snow Overlay (Loading uses crystals & resets cleanly when entering POS or switching POS menus) */}
+      {festiveEnabled && (
+        <FestiveSnowOverlay
+          key={isTransitioning ? 'loading' : `pos-${activeTab}`}
+          theme={theme}
+          includeCrystals={isTransitioning}
+        />
       )}
 
       {/* Top Navbar Header Section */}
@@ -786,6 +875,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'dashboard' ? 'active' : ''}`}
                 onClick={() => setActiveTab('dashboard')}
               >
+                {festiveEnabled && activeTab === 'dashboard' && <FestiveSantaHat />}
                 <LayoutDashboard size={15} />
                 <span>Today Overview</span>
               </button>
@@ -796,6 +886,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'pos' ? 'active' : ''}`}
                 onClick={() => setActiveTab('pos')}
               >
+                {festiveEnabled && activeTab === 'pos' && <FestiveSantaHat />}
                 <ShoppingCart size={15} />
                 <span>POS</span>
               </button>
@@ -807,6 +898,7 @@ function App() {
                 onClick={() => setActiveTab('pending')}
                 style={{ position: 'relative' }}
               >
+                {festiveEnabled && activeTab === 'pending' && <FestiveSantaHat />}
                 <Clock size={15} />
                 <span>Booking Management</span>
                 {pendingCount > 0 && (
@@ -831,6 +923,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'layout' ? 'active' : ''}`}
                 onClick={() => setActiveTab('layout')}
               >
+                {festiveEnabled && activeTab === 'layout' && <FestiveSantaHat />}
                 <Map size={15} />
                 <span>Rooms</span>
               </button>
@@ -841,6 +934,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'history' ? 'active' : ''}`}
                 onClick={() => setActiveTab('history')}
               >
+                {festiveEnabled && activeTab === 'history' && <FestiveSantaHat />}
                 <History size={15} />
                 <span>Booking History</span>
               </button>
@@ -852,6 +946,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'quotations' ? 'active' : ''}`}
                 onClick={() => setActiveTab('quotations')}
               >
+                {festiveEnabled && activeTab === 'quotations' && <FestiveSantaHat />}
                 <FileText size={15} />
                 <span>Quotations</span>
               </button>
@@ -862,6 +957,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'hour-credits' ? 'active' : ''}`}
                 onClick={() => setActiveTab('hour-credits')}
               >
+                {festiveEnabled && activeTab === 'hour-credits' && <FestiveSantaHat />}
                 <Clock size={15} />
                 <span>Hour Credits</span>
               </button>
@@ -872,6 +968,7 @@ function App() {
                 className={`top-menu-item ${activeTab === 'customers' ? 'active' : ''}`}
                 onClick={() => setActiveTab('customers')}
               >
+                {festiveEnabled && activeTab === 'customers' && <FestiveSantaHat />}
                 <Users size={15} />
                 <span>จัดการลูกค้า</span>
               </button>
@@ -883,6 +980,7 @@ function App() {
                 onClick={() => setActiveTab('tickets')}
                 style={{ position: 'relative' }}
               >
+                {festiveEnabled && activeTab === 'tickets' && <FestiveSantaHat />}
                 <LifeBuoy size={15} />
                 <span>แจ้งปัญหา</span>
                 {ticketBadgeCount > 0 && (
@@ -914,7 +1012,7 @@ function App() {
         </div>
 
         {/* Right Side: User info text, Cart, Theme Toggle & Logout */}
-        <div className="top-navbar-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', justifyContent: 'flex-end' }}>
+        <div className="top-navbar-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', justifyContent: 'flex-end', position: 'relative', zIndex: 1 }}>
           {hasPermission('admin-management') && (
             <button 
               type="button"
@@ -922,6 +1020,7 @@ function App() {
               onClick={handleNavigateToSettings}
               style={{ gap: '6px' }}
             >
+              {festiveEnabled && activeTab === 'settings' && <FestiveSantaHat />}
               <Settings size={15} />
               <span>Settings</span>
             </button>
@@ -1014,11 +1113,27 @@ function App() {
             audioStatus={audioStatus}
           />
 
+          {/* Seasonal Festive Theme Toggle Switch */}
+          <button
+            type="button"
+            onClick={toggleFestiveTheme}
+            className={`hamburger-btn festive-theme-toggle ${festiveEnabled ? 'festive-theme-toggle--active' : ''}`}
+            data-testid="festive-theme-toggle"
+            aria-pressed={festiveEnabled}
+            aria-label="ธีมเทศกาล"
+            title={festiveEnabled ? 'ปิดธีมเทศกาล' : 'เปิดธีมเทศกาล'}
+          >
+            <Snowflake size={16} className="festive-theme-toggle__icon" />
+            <span className="festive-theme-toggle__label-desktop">ธีมเทศกาล</span>
+            <span className="festive-theme-toggle__label-mobile">เทศกาล</span>
+          </button>
+
           {/* Theme display switcher */}
           <button 
             onClick={toggleTheme} 
             className="hamburger-btn"
             style={{ width: '38px', height: '38px', borderRadius: '10px' }}
+            title={theme === 'light' ? 'สลับเป็นโหมดมืด' : 'สลับเป็นโหมดสว่าง'}
           >
             {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
@@ -1043,6 +1158,7 @@ function App() {
             <div className="menu-grid">
               {hasPermission('dashboard') && (
                 <div className={`menu-card ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>
+                  {festiveEnabled && activeTab === 'dashboard' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <LayoutDashboard size={20} />
                   </div>
@@ -1051,6 +1167,7 @@ function App() {
               )}
               {hasPermission('pos') && (
                 <div className={`menu-card ${activeTab === 'pos' ? 'active' : ''}`} onClick={() => setActiveTab('pos')}>
+                  {festiveEnabled && activeTab === 'pos' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <ShoppingCart size={20} />
                   </div>
@@ -1063,6 +1180,7 @@ function App() {
                   onClick={() => setActiveTab('pending')}
                   style={{ position: 'relative' }}
                 >
+                  {festiveEnabled && activeTab === 'pending' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <Clock size={20} />
                   </div>
@@ -1087,6 +1205,7 @@ function App() {
               )}
               {hasPermission('layout') && (
                 <div className={`menu-card ${activeTab === 'layout' ? 'active' : ''}`} onClick={() => setActiveTab('layout')}>
+                  {festiveEnabled && activeTab === 'layout' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <Map size={20} />
                   </div>
@@ -1095,6 +1214,7 @@ function App() {
               )}
               {hasPermission('history') && (
                 <div className={`menu-card ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
+                  {festiveEnabled && activeTab === 'history' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <History size={20} />
                   </div>
@@ -1103,6 +1223,7 @@ function App() {
               )}
               {hasPermission('quotations') && (
                 <div className={`menu-card ${activeTab === 'quotations' ? 'active' : ''}`} onClick={() => setActiveTab('quotations')}>
+                  {festiveEnabled && activeTab === 'quotations' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <FileText size={20} />
                   </div>
@@ -1111,6 +1232,7 @@ function App() {
               )}
               {hasPermission('hour-credits') && (
                 <button className={`menu-card ${activeTab === 'hour-credits' ? 'active' : ''}`} onClick={() => setActiveTab('hour-credits')}>
+                  {festiveEnabled && activeTab === 'hour-credits' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <Clock size={20} />
                   </div>
@@ -1119,6 +1241,7 @@ function App() {
               )}
               {hasPermission('customers') && (
                 <div className={`menu-card ${activeTab === 'customers' ? 'active' : ''}`} onClick={() => setActiveTab('customers')}>
+                  {festiveEnabled && activeTab === 'customers' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <Users size={20} />
                   </div>
@@ -1131,6 +1254,7 @@ function App() {
                   onClick={() => setActiveTab('tickets')}
                   style={{ position: 'relative' }}
                 >
+                  {festiveEnabled && activeTab === 'tickets' && <FestiveSantaHat className="festive-santa-hat--mobile-card" />}
                   <div className="menu-card-icon-wrapper">
                     <LifeBuoy size={20} />
                   </div>
