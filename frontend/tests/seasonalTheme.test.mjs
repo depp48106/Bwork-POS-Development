@@ -65,9 +65,11 @@ test('POS Festive Theme: Bangkok auto-window, toggle persistence, Light/Dark sno
 
   await t.test('3. UI & CSS contract: Login/Loading crystals + logo hat, POS menu hat, toggle switch, Light/Dark snow & reduced motion', () => {
     assert.match(appSrc, /<FestiveSnowOverlay key="login" theme=\{theme\} includeCrystals \/>/);
-    assert.match(appSrc, /key=\{isTransitioning \? 'loading' : `pos-\$\{activeTab\}`\}/);
+    assert.match(appSrc, /key=\{isTransitioning \? 'loading' : `pos-\$\{activeTab\}`\}[\s\S]*includeCrystals/);
     assert.match(appSrc, /festive-santa-hat--login-logo/);
     assert.match(appSrc, /festive-santa-hat--loading-logo/);
+    assert.match(cssSrc, /\.festive-santa-hat--login-logo[\s\S]*width:\s*48px;/);
+    assert.match(cssSrc, /\.festive-santa-hat--loading-logo[\s\S]*width:\s*61px;/);
     assert.match(appSrc, /data-testid="festive-theme-toggle"/);
     assert.match(appSrc, /ธีมเทศกาล/);
     assert.match(appSrc, /FestiveSantaHat/);

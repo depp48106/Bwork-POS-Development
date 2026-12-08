@@ -26,58 +26,68 @@ import FestiveSnowOverlay from './components/FestiveSnowOverlay';
 function FestiveSantaHat({ className = '' }) {
   return (
     <span className={`festive-santa-hat ${className}`.trim()} data-testid="festive-santa-hat" aria-hidden="true">
-      <svg viewBox="0 0 46 36" width="26" height="20" fill="none" xmlns="http://www.w3.org/2000/svg">
+      {/* Style A: Low-profile deep crimson Santa hat, side-folded tip, smooth ivory brim & small pom-pom */}
+      <svg viewBox="0 0 52 34" width="26" height="17" fill="none" xmlns="http://www.w3.org/2000/svg">
         <defs>
-          <linearGradient id="santaVelvetRed" x1="6" y1="6" x2="34" y2="26" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#ef4444" />
-            <stop offset="52%" stopColor="#c81e1e" />
-            <stop offset="100%" stopColor="#7f1d1d" />
+          <linearGradient id="santaVelvetRed" x1="8" y1="6" x2="36" y2="26" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#c81e1e" />
+            <stop offset="55%" stopColor="#9b1c1c" />
+            <stop offset="100%" stopColor="#721414" />
           </linearGradient>
-          <linearGradient id="santaVelvetFold" x1="28" y1="8" x2="40" y2="24" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#b91c1c" />
-            <stop offset="100%" stopColor="#7f1d1d" />
+          <linearGradient id="santaVelvetFold" x1="32" y1="9" x2="46" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#8f1818" />
+            <stop offset="100%" stopColor="#5f1010" />
           </linearGradient>
-          <linearGradient id="santaFurTrim" x1="16" y1="21" x2="16" y2="31" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="72%" stopColor="#f1f5f9" />
-            <stop offset="100%" stopColor="#cbd5e1" />
+          <linearGradient id="santaIvoryTrim" x1="20" y1="21" x2="20" y2="30" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#fdfbf6" />
+            <stop offset="68%" stopColor="#f4eee2" />
+            <stop offset="100%" stopColor="#e2d8c7" />
           </linearGradient>
-          <radialGradient id="santaPomPom" cx="40%" cy="35%" r="65%">
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="70%" stopColor="#f1f5f9" />
-            <stop offset="100%" stopColor="#cbd5e1" />
+          <radialGradient id="santaPomPom" cx="38%" cy="34%" r="65%">
+            <stop offset="0%" stopColor="#fdfbf6" />
+            <stop offset="72%" stopColor="#f2ebdd" />
+            <stop offset="100%" stopColor="#dcd1be" />
           </radialGradient>
         </defs>
-        {/* Soft contact shadow where hat drapes onto active menu corner */}
-        <ellipse cx="17" cy="29.5" rx="13.5" ry="2.6" fill="rgba(15, 23, 42, 0.22)" />
-        {/* Drooping folded velvet tip (weighted downward on right) */}
+        {/* Subtle contact shadow where brim drapes onto top-left corner */}
+        <ellipse cx="20.5" cy="29.5" rx="15.5" ry="2.2" fill="rgba(15, 23, 42, 0.22)" />
+        {/* Side-folded deep crimson tip */}
         <path
-          d="M27.5 6.8 C33.5 7.2, 38.2 12.2, 38.6 19.4 C36.2 18.8, 33.4 17.5, 31.2 14.5 C29.8 12.6, 28.2 10.6, 27.5 6.8 Z"
+          d="M31.5 9.2 C38.5 9.4, 43.2 13.4, 44.2 19.6 C41.4 18.8, 38.6 17.6, 36.2 15.2 C34.5 13.5, 33.0 11.4, 31.5 9.2 Z"
           fill="url(#santaVelvetFold)"
         />
-        {/* Curved plush red velvet crown */}
+        {/* Low-profile arched deep crimson crown */}
         <path
-          d="M6.2 24.4 C7.4 13.8, 15.8 5.2, 26.8 6.4 C31.6 7.0, 34.4 10.4, 34.8 14.2 C30.6 12.6, 27.8 15.0, 26.4 23.6 Z"
+          d="M6.8 23.2 C8.8 14.2, 18.2 7.6, 30.8 8.8 C35.8 9.3, 39.2 12.2, 40.0 15.2 C35.8 14.0, 32.8 16.0, 31.4 23.0 Z"
           fill="url(#santaVelvetRed)"
         />
-        {/* Velvet fabric sheen highlight */}
+        {/* Soft matte velvet sheen */}
         <path
-          d="M11.4 19.6 C13.2 12.8, 18.8 8.8, 25.4 8.8"
-          stroke="rgba(254, 202, 202, 0.42)"
-          strokeWidth="2.1"
+          d="M12.6 19.2 C15.2 13.6, 21.8 10.6, 29.2 10.8"
+          stroke="rgba(254, 202, 202, 0.34)"
+          strokeWidth="1.9"
           strokeLinecap="round"
         />
-        {/* Fluffy scalloped white fur trim */}
-        <path
-          d="M4.2 26.2 C2.8 26.0, 2.5 23.2, 4.8 22.6 C5.8 20.8, 9.2 20.6, 10.8 22.0 C12.4 20.4, 16.4 20.4, 18.0 21.8 C19.8 20.4, 23.6 20.6, 25.0 22.2 C27.2 21.6, 29.2 23.2, 28.4 25.6 C29.2 27.6, 27.2 29.6, 24.8 29.2 C23.0 30.2, 19.8 30.2, 18.0 29.2 C16.0 30.4, 12.4 30.4, 10.4 29.2 C8.2 30.0, 5.0 29.4, 4.2 26.2 Z"
-          fill="url(#santaFurTrim)"
-          stroke="rgba(148, 163, 184, 0.45)"
-          strokeWidth="0.7"
-          strokeLinejoin="round"
+        {/* Smooth rounded ivory brim */}
+        <rect
+          x="4.2"
+          y="21.8"
+          width="30.6"
+          height="6.6"
+          rx="3.3"
+          fill="url(#santaIvoryTrim)"
+          stroke="rgba(180, 166, 146, 0.48)"
+          strokeWidth="0.75"
         />
-        {/* Fluffy white pom-pom at drooping tip */}
-        <circle cx="38.8" cy="21.4" r="4.6" fill="url(#santaPomPom)" stroke="rgba(148, 163, 184, 0.45)" strokeWidth="0.7" />
-        <circle cx="37.2" cy="19.8" r="1.7" fill="rgba(255, 255, 255, 0.85)" />
+        {/* Small neat ivory pom-pom at side-folded tip */}
+        <circle
+          cx="44.8"
+          cy="21.2"
+          r="3.6"
+          fill="url(#santaPomPom)"
+          stroke="rgba(180, 166, 146, 0.45)"
+          strokeWidth="0.7"
+        />
       </svg>
     </span>
   );
@@ -824,12 +834,12 @@ function App() {
         </div>
       )}
 
-      {/* Seasonal Snow Overlay (Loading uses crystals & resets cleanly when entering POS or switching POS menus) */}
+      {/* Seasonal Snow Overlay (Login, Loading & all POS pages use 6-point crystals + round snow; resets cleanly on transition/menu switch) */}
       {festiveEnabled && (
         <FestiveSnowOverlay
           key={isTransitioning ? 'loading' : `pos-${activeTab}`}
           theme={theme}
-          includeCrystals={isTransitioning}
+          includeCrystals
         />
       )}
 
