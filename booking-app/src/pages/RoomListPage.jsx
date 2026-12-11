@@ -5,6 +5,7 @@ import {
   ArrowLeft, ChevronRight, ChevronDown, ChevronUp, ChevronLeft, Calendar, Clock, Sparkles, Building, AlertCircle, Check, Edit3, X, Minus, Plus, MoreHorizontal
 } from 'lucide-react';
 import StepProgress from '../components/StepProgress';
+import FrostRim from '../components/FrostRim';
 import { API_BASE } from '../apiConfig';
 import { calculateOnlineBookingPricing } from '../utils/onlinePromotionHelper';
 import { getRoomImageUrl, handleRoomImageError } from '../utils/roomImageHelper';
@@ -2888,16 +2889,16 @@ export default function RoomListPage() {
                   fontSize: '0.92rem',
                   fontWeight: 800,
                   borderRadius: '12px',
-                  backgroundColor: isOccupied ? '#cbd5e1' : '#0F766E',
+                  backgroundColor: isOccupied ? '#cbd5e1' : '#102A43',
                   color: isOccupied ? '#475569' : '#ffffff',
-                  border: 'none',
+                  border: isOccupied ? 'none' : '1.5px solid #102A43',
                   cursor: isOccupied ? 'not-allowed' : 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '6px',
                   marginTop: '4px',
-                  boxShadow: isOccupied ? 'none' : '0 4px 14px rgba(15, 118, 110, 0.3)'
+                  boxShadow: isOccupied ? 'none' : '0 4px 14px rgba(16, 42, 67, 0.28)'
                 }}
               >
                 <span>
@@ -3355,9 +3356,9 @@ export default function RoomListPage() {
               fontSize: '0.94rem',
               fontWeight: 800,
               borderRadius: '12px',
-              backgroundColor: (isCleared || isOccupied || !hasBookableSlotToday) ? '#cbd5e1' : '#0F766E',
+              backgroundColor: (isCleared || isOccupied || !hasBookableSlotToday) ? '#cbd5e1' : '#102A43',
               color: (isCleared || isOccupied || !hasBookableSlotToday) ? '#475569' : '#ffffff',
-              border: 'none',
+              border: (isCleared || isOccupied || !hasBookableSlotToday) ? 'none' : '1.5px solid #102A43',
               cursor: (isCleared || isOccupied || !hasBookableSlotToday) ? 'not-allowed' : 'pointer',
               marginTop: '12px'
             }}
@@ -3784,6 +3785,9 @@ export default function RoomListPage() {
             onClick={(e) => e.stopPropagation()}
             id="modal-sheet-content"
           >
+            {/* Translucent Frosted Ice Rim clinging to top edge of modal */}
+            <FrostRim variant="sheet" testId="modal-sheet-frost-rim" />
+
             {/* Handle Bar on Mobile */}
             <div className="bottom-sheet-handle" />
 

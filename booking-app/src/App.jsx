@@ -7,6 +7,7 @@ import BookingFormPage from './pages/BookingFormPage';
 import ConfirmPage from './pages/ConfirmPage';
 import StatusPage from './pages/StatusPage';
 import LinePreviewPage from './pages/LinePreviewPage';
+import HeaderSnowCanvas from './components/HeaderSnowCanvas';
 import { API_BASE } from './apiConfig';
 
 const StaffAvailabilityPage = lazy(() => import('./pages/StaffAvailabilityPage'));
@@ -133,12 +134,34 @@ function CustomerApp() {
 
   const isConfirmPage = location.pathname.startsWith('/confirm');
 
+  // Immediate, non-blocking ice-blue press feedback on primary buttons
+  useEffect(() => {
+    const triggerIcePress = (e) => {
+      const btn = e.target?.closest?.('.btn-primary');
+      if (!btn || btn.disabled) return;
+      btn.classList.remove('bwork-ice-pressed');
+      // Force reflow so rapid clicks retrigger cleanly
+      void btn.offsetWidth;
+      btn.classList.add('bwork-ice-pressed');
+      clearTimeout(btn._bworkIceTimer);
+      btn._bworkIceTimer = setTimeout(() => {
+        btn.classList.remove('bwork-ice-pressed');
+      }, 540);
+    };
+    document.addEventListener('pointerdown', triggerIcePress, { passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', triggerIcePress);
+    };
+  }, []);
+
   return (
     <div className="app-container">
       {/* HEADER */}
       <header className="app-header">
+        <HeaderSnowCanvas />
         <div className="header-inner">
-          <Link to="/" style={{ display: 'flex', alignItems: 'center', gap: '10px', textDecoration: 'none', minWidth: 0 }}>
+          <div className="header-logo-snow-wrap">
+          <Link to="/" style={{ display: 'flex', alignItems: 'center', gap: '10px', textDecoration: 'none', minWidth: 0, position: 'relative', zIndex: 2 }}>
             <div style={{
               backgroundColor: '#ffffff',
               borderRadius: '10px',
@@ -169,8 +192,9 @@ function CustomerApp() {
               </div>
             </div>
           </Link>
+          </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', position: 'relative', zIndex: 2 }}>
             {pendingBooking && !isConfirmPage && (
               <Link 
                 to={`/confirm?id=${pendingBooking.id}&code=${encodeURIComponent(pendingBooking.code || '')}`}

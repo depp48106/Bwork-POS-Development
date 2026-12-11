@@ -7,6 +7,7 @@ import {
   BookOpen, X, ZoomIn, ZoomOut, RotateCcw
 } from 'lucide-react';
 import StepProgress from '../components/StepProgress';
+import FrostRim from '../components/FrostRim';
 import { API_BASE } from '../apiConfig';
 import { calcPaymentTimeLeft } from '../utils/paymentCountdown';
 import { generateGoogleCalendarUrl, downloadIcsFile } from '../utils/calendarUtils';
@@ -25,6 +26,18 @@ export function getRoomGuidelines(booking) {
   };
 }
 
+const CREDIT_CARD_MIN_AMOUNT = 3000;
+
+function formatBahtAmount(val) {
+  const num = Number(val || 0);
+  if (!Number.isFinite(num)) return '0';
+  const hasCents = Math.abs(num - Math.trunc(num)) > 0.0001;
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0
+  });
+}
+
 export default function ConfirmPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -32,13 +45,17 @@ export default function ConfirmPage() {
   const bookingId = query.get('id');
   const queryCode = query.get('code');
 
-  // Staging / Localhost-only visual preview mode (?preview=krungsri) — NEVER active on Production
+  // Staging / Localhost-only visual preview mode (?preview=krungsri&amount=3000) — NEVER active on Production
   const isStagingOrLocalHost = typeof window !== 'undefined' && (
     window.location.hostname.includes('staging') ||
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1'
   );
   const isKrungsriPreview = isStagingOrLocalHost && query.get('preview') === 'krungsri';
+  const previewAmountParam = query.get('amount');
+  const parsedPreviewAmount = previewAmountParam !== null && !isNaN(Number(previewAmountParam))
+    ? Number(previewAmountParam)
+    : 700;
 
   const [booking, setBooking] = useState(() => {
     if (isKrungsriPreview) {
@@ -49,10 +66,10 @@ export default function ConfirmPage() {
         booking_code: 'BK-PREVIEW-001',
         receipt_number: 'BK-PREVIEW-001',
         room_name: 'Mars (301)',
-        date: '2026-11-27',
+        date: '2026-12-15',
         start_time: '10:00',
         end_time: '12:00',
-        total_amount: 700,
+        total_amount: parsedPreviewAmount,
         payment_status: 'pending',
         payment_window_minutes: 15,
         created_at: now.toISOString(),
@@ -122,6 +139,7 @@ export default function ConfirmPage() {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
   const [error, setError] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('bank_qr'); // 'bank_qr' | 'credit_card'
   const [paymentWindowMinutes, setPaymentWindowMinutes] = useState(() => {
     try {
       const raw = typeof window !== 'undefined' ? sessionStorage.getItem('completed_booking_result') : null;
@@ -758,7 +776,8 @@ export default function ConfirmPage() {
           qr_data: slipQrData,
           contact: currentContact,
           access_token: currentToken,
-          line_id_token: idToken || undefined
+          line_id_token: idToken || undefined,
+          customer_selected_payment_method: paymentMethod
         })
       });
 
@@ -804,6 +823,14 @@ export default function ConfirmPage() {
   const totalAmt = booking ? parseFloat(booking.total_amount || 0) : 0;
   const isDeposit = Boolean((booking?.payment_status === 'deposit' || Number(booking?.paid_amount || 0) > 0) && Number(booking?.balance_amount || 0) > 0);
   const payableAmt = isDeposit ? parseFloat(booking.balance_amount || 0) : totalAmt;
+  const isCreditCardEligible = Number(payableAmt || 0) >= CREDIT_CARD_MIN_AMOUNT;
+
+  // Ensure payment method resets to bank_qr if payable amount is below 3,000 THB
+  useEffect(() => {
+    if (!isCreditCardEligible && paymentMethod === 'credit_card') {
+      setPaymentMethod('bank_qr');
+    }
+  }, [isCreditCardEligible, paymentMethod]);
   const qrImageSrc = paymentSettings.qr_image || '/bwork_payment_qr.png';
   const roomGuidelines = getRoomGuidelines(booking);
   const isEnforced = booking?.guidelines_enforced !== undefined
@@ -1296,22 +1323,25 @@ export default function ConfirmPage() {
             <>
               {/* 2. HERO PAYABLE AMOUNT & COUNTDOWN (ยอดชำระเด่นที่สุด ตามด้วยเวลาที่เหลือ) */}
               <div style={{
+                position: 'relative',
+                overflow: 'hidden',
                 backgroundColor: '#ffffff',
                 border: '1.5px solid var(--border)',
                 borderRadius: '20px',
                 padding: '24px 20px',
                 textAlign: 'center',
-                boxShadow: '0 4px 16px rgba(15, 118, 110, 0.08)'
+                boxShadow: '0 4px 16px rgba(16, 42, 67, 0.08)'
               }}>
+                <FrostRim variant="card" testId="confirm-hero-frost-rim" />
                 <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                   {isDeposit ? 'ยอดคงเหลือที่ต้องชำระ' : 'ยอดชำระสุทธิ'}
                 </div>
                 <div style={{ fontSize: '2.4rem', fontWeight: 900, color: 'var(--primary)', lineHeight: 1.15, margin: '6px 0' }}>
-                  ฿{Number(payableAmt).toLocaleString()}
+                  ฿{formatBahtAmount(payableAmt)}
                 </div>
                 {isDeposit && (
                   <div style={{ fontSize: '0.78rem', color: '#16a34a', fontWeight: 600, marginBottom: '6px' }}>
-                    (ชำระมัดจำแล้ว ฿{Number(booking.paid_amount || 0).toLocaleString()} / ยอดรวม ฿{Number(totalAmt).toLocaleString()})
+                    (ชำระมัดจำแล้ว ฿{formatBahtAmount(booking.paid_amount || 0)} / ยอดรวม ฿{formatBahtAmount(totalAmt)})
                   </div>
                 )}
 
@@ -1336,6 +1366,60 @@ export default function ConfirmPage() {
                 </div>
                 <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '6px' }}>
                   กรุณาชำระเงินและแนบสลิปก่อนหมดเวลา
+                </div>
+
+                {/* PAYMENT METHOD SELECTOR (Directly below Net Total) */}
+                <div id="payment-method-selector" className="payment-method-selector" role="tablist" aria-label="เลือกวิธีชำระเงิน">
+                  <button
+                    type="button"
+                    id="btn-method-qr"
+                    role="tab"
+                    aria-selected={paymentMethod === 'bank_qr'}
+                    className={`payment-method-tab ${paymentMethod === 'bank_qr' ? 'payment-method-tab--active' : ''}`}
+                    onClick={() => {
+                      setPaymentMethod('bank_qr');
+                      setError('');
+                    }}
+                  >
+                    <span className="payment-method-tab-title">
+                      <QrCode size={17} />
+                      <span>QR Code ธนาคาร</span>
+                    </span>
+                    <span className="payment-method-tab-sub">สแกนจ่ายแล้วแนบสลิป</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="btn-method-card"
+                    role="tab"
+                    aria-selected={paymentMethod === 'credit_card'}
+                    aria-disabled={!isCreditCardEligible}
+                    disabled={!isCreditCardEligible}
+                    className={`payment-method-tab ${paymentMethod === 'credit_card' ? 'payment-method-tab--active' : ''} ${!isCreditCardEligible ? 'payment-method-tab--disabled' : ''}`}
+                    onClick={() => {
+                      if (!isCreditCardEligible) return;
+                      setPaymentMethod('credit_card');
+                      setError('');
+                    }}
+                  >
+                    <span className="payment-method-tab-title">
+                      <CreditCard size={17} />
+                      <span>บัตรเครดิต</span>
+                    </span>
+                    <span className="payment-method-tab-sub">
+                      {isCreditCardEligible ? 'สแกน QR ผ่านแอปบัตรเครดิต' : 'ยอดขั้นต่ำ ฿3,000'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Always-visible Credit Card Minimum Policy Notice */}
+                <div id="credit-card-min-policy-note" style={{
+                  marginTop: '10px',
+                  fontSize: '0.76rem',
+                  fontWeight: 600,
+                  color: isCreditCardEligible ? '#0f766e' : '#64748b'
+                }}>
+                  ชำระด้วยบัตรเครดิตได้เมื่อยอดสุทธิตั้งแต่ ฿3,000 ขึ้นไป
                 </div>
               </div>
 
@@ -1442,7 +1526,7 @@ export default function ConfirmPage() {
                 </div>
               )}
 
-              {/* 3. QR PROMPTPAY SECTION */}
+              {/* 3. IN-PLACE PAYMENT CONTENT (Switches ONLY this lower section between QR Code ธนาคาร & บัตรเครดิต) */}
               {isGuidelinesGated ? (
                 <div
                   id="gated-qr-placeholder"
@@ -1463,14 +1547,15 @@ export default function ConfirmPage() {
                     <QrCode size={24} color="#64748b" />
                   </div>
                   <div style={{ fontSize: '0.94rem', fontWeight: 800, color: 'var(--navy)', marginBottom: '6px' }}>
-                    QR Code สำหรับชำระเงินถูกล็อกไว้
+                    ช่องทางชำระเงินถูกล็อกไว้
                   </div>
                   <div style={{ fontSize: '0.82rem', color: '#64748b', lineHeight: 1.5, maxWidth: '280px' }}>
-                    กรุณาอ่านและกดยืนยันรับทราบข้อปฏิบัติด้านบน เพื่อแสดง QR Code สำหรับสแกนชำระเงิน
+                    กรุณาอ่านและกดยืนยันรับทราบข้อปฏิบัติด้านบน เพื่อแสดงช่องทางชำระเงิน
                   </div>
                 </div>
               ) : (
-                <div style={{
+                /* 3. UNIFIED QR + SLIP SECTION (Both QR Code ธนาคาร & บัตรเครดิต use bwork_payment_qr.png + slip upload) */
+                <div id="bank-qr-payment-panel" style={{
                   backgroundColor: '#ffffff',
                   border: '1.5px solid var(--border)',
                   borderRadius: '20px',
@@ -1479,12 +1564,48 @@ export default function ConfirmPage() {
                   flexDirection: 'column',
                   alignItems: 'center'
                 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.92rem', fontWeight: 800, color: 'var(--navy)', marginBottom: '14px' }}>
-                    <QrCode size={18} color="var(--primary)" />
-                    <span>สแกนจ่ายผ่าน QR Code (B-WORK)</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.92rem', fontWeight: 800, color: 'var(--navy)', marginBottom: '12px' }}>
+                    {paymentMethod === 'credit_card' ? (
+                      <>
+                        <CreditCard size={18} color="var(--primary)" />
+                        <span>สแกน QR ชำระด้วยบัตรเครดิต (B-WORK)</span>
+                      </>
+                    ) : (
+                      <>
+                        <QrCode size={18} color="var(--primary)" />
+                        <span>สแกนจ่ายผ่าน QR Code ธนาคาร (B-WORK)</span>
+                      </>
+                    )}
                   </div>
 
-                  {/* Official QR Code Standee Image (With Intact Margins) */}
+                  {/* Credit Card Guidance Banner (shown only when บัตรเครดิต is selected) */}
+                  {paymentMethod === 'credit_card' && (
+                    <div id="credit-card-qr-guidance" style={{
+                      width: '100%',
+                      marginBottom: '14px',
+                      padding: '12px 14px',
+                      borderRadius: '12px',
+                      backgroundColor: '#f0fdfa',
+                      border: '1px solid #99f6e4',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      textAlign: 'left',
+                      boxSizing: 'border-box'
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0f766e' }}>ยอดที่ต้องกรอกในแอปบัตรเครดิต</span>
+                        <strong style={{ fontSize: '1.1rem', fontWeight: 900, color: 'var(--primary)' }}>
+                          ฿{formatBahtAmount(payableAmt)}
+                        </strong>
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: '#134e4a', lineHeight: 1.45 }}>
+                        สแกน QR Code ด้านล่างผ่านแอปบัตรเครดิตที่รองรับ กรอกยอด <strong>฿{formatBahtAmount(payableAmt)}</strong> และชำระให้เรียบร้อย แล้วกลับมาแนบสลิปด้านล่างเพื่อยืนยันรายการครับ
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Official Bank QR Image (Existing System Asset) */}
                   <div style={{
                     backgroundColor: '#ffffff',
                     padding: '6px',
@@ -1513,19 +1634,121 @@ export default function ConfirmPage() {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '6px',
-                      fontSize: '0.82rem',
+                      fontSize: '0.8rem',
                       fontWeight: 700,
                       color: 'var(--primary)',
                       backgroundColor: 'var(--primary-light)',
-                      padding: '8px 16px',
+                      padding: '7px 14px',
                       borderRadius: '10px',
                       textDecoration: 'none',
                       border: '1px solid rgba(15, 118, 110, 0.2)'
                     }}
                   >
-                    <Download size={15} />
+                    <Download size={14} />
                     <span>บันทึกรูป QR Code ลงเครื่อง</span>
                   </a>
+
+                  {/* ATTACH / PREVIEW / CHANGE / SUBMIT SLIP DIRECTLY BELOW QR IMAGE */}
+                  <form
+                    onSubmit={handleUploadSlip}
+                    className="qr-slip-action-zone"
+                  >
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleFileChange}
+                      style={{ display: 'none' }}
+                      id="input-slip-file"
+                    />
+
+                    {slipPreview ? (
+                      <div className="qr-slip-preview-card">
+                        <img
+                          src={slipPreview}
+                          alt="Slip Preview"
+                          id="slip-preview-image"
+                          style={{ maxHeight: '190px', maxWidth: '100%', borderRadius: '10px', boxShadow: 'var(--shadow-sm)', objectFit: 'contain' }}
+                        />
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--navy)', wordBreak: 'break-word' }}>
+                          {slipFile?.name || 'สลิปโอนเงิน'}
+                        </div>
+                        {slipFile?.size && (
+                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                            ({Math.round(slipFile.size / 1024)} KB)
+                          </div>
+                        )}
+                        <label
+                          htmlFor="input-slip-file"
+                          id="btn-change-slip"
+                          className="qr-slip-change-btn"
+                        >
+                          <Upload size={14} />
+                          <span>เปลี่ยนรูปสลิป</span>
+                        </label>
+                      </div>
+                    ) : (
+                      <label
+                        htmlFor="input-slip-file"
+                        id="btn-attach-slip"
+                        className="qr-slip-attach-btn"
+                      >
+                        <Upload size={18} />
+                        <span>แนบสลิป</span>
+                      </label>
+                    )}
+
+                    {/* Error Alert */}
+                    {error && (
+                      <div style={{
+                        padding: '10px 14px',
+                        borderRadius: '10px',
+                        backgroundColor: 'var(--danger-light)',
+                        border: '1px solid rgba(239, 68, 68, 0.2)',
+                        color: 'var(--danger)',
+                        fontSize: '0.82rem',
+                        fontWeight: 700,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                      }}>
+                        <AlertCircle size={16} />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    {slipFile && (
+                      <button
+                        type="submit"
+                        disabled={!slipFile || uploading || qrScanning}
+                        className="btn-primary"
+                        id="btn-submit-slip"
+                        style={{
+                          width: '100%',
+                          height: '50px',
+                          fontSize: '1rem',
+                          fontWeight: 800,
+                          backgroundColor: (!slipFile || uploading || qrScanning) ? '#cbd5e1' : undefined
+                        }}
+                      >
+                        {uploading ? (
+                          <>
+                            <div className="spinner" style={{ width: '20px', height: '20px', borderWidth: '2.5px' }} />
+                            <span>กำลังส่งสลิปและตรวจสอบ...</span>
+                          </>
+                        ) : qrScanning ? (
+                          <>
+                            <div className="spinner" style={{ width: '20px', height: '20px', borderWidth: '2.5px' }} />
+                            <span>กำลังอ่านสลิป...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 size={20} />
+                            <span>ส่งสลิป</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </form>
 
                   {/* Alternative Bank Transfer Box */}
                   <div style={{
@@ -1629,135 +1852,6 @@ export default function ConfirmPage() {
                   </div>
                 </div>
               )}
-
-              {/* 4. SLIP UPLOAD & SUBMIT BUTTON (PLACED RIGHT TOGETHER) */}
-              <div style={{
-                backgroundColor: '#ffffff',
-                border: '1.5px solid var(--border)',
-                borderRadius: '20px',
-                padding: '20px'
-              }}>
-                <div style={{ marginBottom: '14px' }}>
-                  <h3 style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--navy)', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Upload size={18} color="var(--primary)" />
-                    <span>แนบสลิปหลักฐานการโอนเงิน</span>
-                  </h3>
-                  <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-                    เมื่อชำระเงินเรียบร้อยแล้ว กรุณาแนบรูปภาพสลิปเพื่อยืนยันรายการ
-                  </p>
-                </div>
-
-                <form onSubmit={handleUploadSlip} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {/* Dropzone label */}
-                  <label style={{
-                    border: '2px dashed var(--border)',
-                    borderRadius: '14px',
-                    padding: slipPreview ? '14px' : '22px 16px',
-                    textAlign: 'center',
-                    cursor: 'pointer',
-                    backgroundColor: 'var(--bg-page)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '8px',
-                    transition: 'all 0.15s ease'
-                  }}>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleFileChange}
-                      style={{ display: 'none' }}
-                      id="input-slip-file"
-                    />
-
-                    {slipPreview ? (
-                      <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                        <img
-                          src={slipPreview}
-                          alt="Slip Preview"
-                          style={{ maxHeight: '180px', maxWidth: '100%', borderRadius: '10px', boxShadow: 'var(--shadow-sm)', objectFit: 'contain' }}
-                        />
-                        <div style={{ marginTop: '8px', fontSize: '0.84rem', fontWeight: 800, color: 'var(--navy)' }}>
-                          {slipFile?.name || 'สลิปโอนเงิน'}
-                        </div>
-                        {slipFile?.size && (
-                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                            ({Math.round(slipFile.size / 1024)} KB)
-                          </div>
-                        )}
-                        <div style={{ marginTop: '6px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--primary)' }}>
-                          แตะเพื่อเปลี่ยนรูปภาพสลิป
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div style={{ width: '44px', height: '44px', borderRadius: '50%', backgroundColor: 'var(--primary-light)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <Upload size={22} />
-                        </div>
-                        <div>
-                          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--navy)' }}>
-                            แตะที่นี่เพื่อเลือกรูปสลิป
-                          </div>
-                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                            รองรับรูปถ่ายหรือแคปหน้าจอ (JPG, PNG, WEBP)
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </label>
-
-                  {/* Error Alert */}
-                  {error && (
-                    <div style={{
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      backgroundColor: 'var(--danger-light)',
-                      border: '1px solid rgba(239, 68, 68, 0.2)',
-                      color: 'var(--danger)',
-                      fontSize: '0.82rem',
-                      fontWeight: 700,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px'
-                    }}>
-                      <AlertCircle size={16} />
-                      <span>{error}</span>
-                    </div>
-                  )}
-
-                  {/* SUBMIT BUTTON ATTACHED RIGHT BELOW */}
-                  <button
-                    type="submit"
-                    disabled={!slipFile || uploading || qrScanning}
-                    className="btn-primary"
-                    id="btn-submit-slip"
-                    style={{
-                      width: '100%',
-                      height: '50px',
-                      fontSize: '1rem',
-                      fontWeight: 800,
-                      backgroundColor: (!slipFile || uploading || qrScanning) ? '#cbd5e1' : undefined
-                    }}
-                  >
-                    {uploading ? (
-                      <>
-                        <div className="spinner" style={{ width: '20px', height: '20px', borderWidth: '2.5px' }} />
-                        <span>กำลังส่งสลิปและตรวจสอบ...</span>
-                      </>
-                    ) : qrScanning ? (
-                      <>
-                        <div className="spinner" style={{ width: '20px', height: '20px', borderWidth: '2.5px' }} />
-                        <span>กำลังอ่านสลิป...</span>
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 size={20} />
-                        <span>ยืนยันการชำระเงิน</span>
-                      </>
-                    )}
-                  </button>
-                </form>
-              </div>
             </>
           )}
         </div>

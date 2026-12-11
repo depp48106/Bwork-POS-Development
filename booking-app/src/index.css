@@ -1,10 +1,13 @@
 :root {
-  --primary: #0F766E;
-  --primary-hover: #115E59;
-  --primary-light: rgba(15, 118, 110, 0.08);
-  --primary-glow: rgba(15, 118, 110, 0.25);
-  --navy: #132440;
-  --navy-light: #1e3a66;
+  --primary: #102A43;
+  --primary-hover: #1B3B5A;
+  --primary-light: rgba(16, 42, 67, 0.08);
+  --primary-glow: rgba(125, 211, 252, 0.45);
+  --navy: #102A43;
+  --navy-light: #1B3B5A;
+  --ice-blue: #7DD3FC;
+  --ice-blue-soft: #BAE6FD;
+  --ice-flake: #7FA8C9;
   --navy-bg: #f8fafc;
   --bg-page: #f8fafc;
   --bg-card: #ffffff;
@@ -90,16 +93,17 @@ a {
 
 /* App Header */
 .app-header {
-  background: linear-gradient(135deg, #132440 0%, #1e3a66 100%);
+  background: linear-gradient(135deg, #102A43 0%, #1B3B5A 100%);
   color: #ffffff;
   padding: max(12px, env(safe-area-inset-top, 12px)) 0 12px 0;
-  box-shadow: 0 4px 20px rgba(19, 36, 64, 0.22);
+  box-shadow: 0 4px 20px rgba(16, 42, 67, 0.24);
   position: sticky;
   top: 0;
   z-index: 100;
+  overflow: hidden;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid rgba(186, 230, 253, 0.22);
 }
 
 .header-inner {
@@ -107,9 +111,66 @@ a {
   margin: 0 auto;
   padding: 0 16px;
   display: flex;
-  justifyContent: space-between;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
+  position: relative;
+  z-index: 2;
+}
+
+/* Full-Width Realistic Header Snowfall Canvas (non-interactive) */
+.header-snow-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  z-index: 1;
+}
+
+.header-logo-snow-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Translucent Organic Branching Frost Rim (outer step bar, cards, mobile bottom sheet) */
+.bwork-frost-rim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  user-select: none;
+  z-index: 4;
+  line-height: 0;
+  overflow: hidden;
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+}
+
+.bwork-frost-rim-svg {
+  display: block;
+  width: 100%;
+  filter: drop-shadow(0 1px 2px rgba(16, 42, 67, 0.08));
+}
+
+.bwork-frost-rim--sheet {
+  border-top-left-radius: 24px;
+  border-top-right-radius: 24px;
+}
+
+.bwork-frost-rim--card,
+.bwork-frost-rim--bar {
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+}
+
+.bottom-sheet-container {
+  position: relative;
 }
 
 /* Card Container */
@@ -169,8 +230,10 @@ a {
   display: none !important;
 }
 
-/* Primary Action Buttons */
+/* Primary Action Buttons (Navy #102A43 + Static Corner Frost Tendrils) */
 .btn-primary {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -179,28 +242,54 @@ a {
   height: 52px;
   min-height: 48px;
   padding: 0 20px;
-  background: linear-gradient(135deg, #0F766E 0%, #0d655e 100%);
+  background: #102A43;
   color: #ffffff;
   font-family: 'Prompt', -apple-system, sans-serif;
   font-size: 1rem;
   font-weight: 700;
-  border: none;
+  border: 1.5px solid #102A43;
   border-radius: var(--radius-md);
-  box-shadow: 0 6px 16px rgba(15, 118, 110, 0.35);
+  box-shadow: 0 6px 16px rgba(16, 42, 67, 0.28);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.15s ease;
   user-select: none;
 }
 
+.btn-primary:not(:disabled)::before,
+.btn-primary:not(:disabled)::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: 58px;
+  height: 18px;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  opacity: 0.72;
+}
+
+.btn-primary:not(:disabled)::before {
+  left: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 20'%3E%3Cg stroke='%23BAE6FD' stroke-opacity='0.82' fill='none' stroke-linecap='round'%3E%3Cpath d='M1 2 C14 4 30 6 52 4' stroke-width='1.3'/%3E%3Cpath d='M12 4 L20 10 M24 5 L32 11 M36 5 L42 9' stroke-width='1'/%3E%3Cpath d='M4 2 C9 8 15 13 24 17' stroke-width='1.15'/%3E%3Cpath d='M10 9 L6 14 M15 12 L21 12' stroke-width='0.9'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.btn-primary:not(:disabled)::after {
+  right: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 20'%3E%3Cg stroke='%23BAE6FD' stroke-opacity='0.82' fill='none' stroke-linecap='round'%3E%3Cpath d='M63 2 C50 4 34 6 12 4' stroke-width='1.3'/%3E%3Cpath d='M52 4 L44 10 M40 5 L32 11 M28 5 L22 9' stroke-width='1'/%3E%3Cpath d='M60 2 C55 8 49 13 40 17' stroke-width='1.15'/%3E%3Cpath d='M54 9 L58 14 M49 12 L43 12' stroke-width='0.9'/%3E%3C/g%3E%3C/svg%3E");
+}
+
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #115E59 0%, #044e4a 100%);
-  box-shadow: 0 8px 20px rgba(15, 118, 110, 0.45);
+  background: #1B3B5A;
+  border-color: #1B3B5A;
+  box-shadow: 0 8px 20px rgba(16, 42, 67, 0.36);
   transform: translateY(-1px);
 }
 
-.btn-primary:active:not(:disabled) {
+.btn-primary:active:not(:disabled),
+.btn-primary.bwork-ice-pressed:not(:disabled) {
   transform: translateY(0);
-  box-shadow: 0 4px 10px rgba(15, 118, 110, 0.3);
+  border-color: #7DD3FC !important;
+  box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.45), 0 6px 18px rgba(16, 42, 67, 0.3) !important;
 }
 
 .btn-primary:disabled {
@@ -209,14 +298,14 @@ a {
   box-shadow: none;
 }
 
-/* Back Button */
+/* Back Button (Secondary: White + Navy Border) */
 .btn-back {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   background-color: #ffffff;
-  color: var(--navy);
-  border: 1px solid var(--border);
+  color: #102A43;
+  border: 1.5px solid #102A43;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   font-size: 0.84rem;
@@ -228,12 +317,12 @@ a {
 }
 
 .btn-back:hover {
-  background-color: var(--bg-page);
-  border-color: var(--primary);
-  color: var(--primary);
+  background-color: #F0F7FF;
+  border-color: #102A43;
+  color: #102A43;
 }
 
-/* Secondary Buttons */
+/* Secondary Buttons (White + Navy #102A43 Border) */
 .btn-secondary {
   display: flex;
   align-items: center;
@@ -242,19 +331,32 @@ a {
   height: 48px;
   padding: 0 18px;
   background-color: #ffffff;
-  color: var(--text-main);
+  color: #102A43;
   font-family: 'Prompt', sans-serif;
   font-size: 0.92rem;
   font-weight: 700;
-  border: 1.5px solid var(--border);
+  border: 1.5px solid #102A43;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-secondary:hover {
-  background-color: var(--bg-page);
-  border-color: var(--border-card);
+  background-color: #F0F7FF;
+  border-color: #102A43;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-snowflake {
+    animation: none !important;
+    top: 12px;
+    opacity: 0.65;
+  }
+  .btn-primary.bwork-ice-pressed:not(:disabled)::before,
+  .btn-primary.bwork-ice-pressed:not(:disabled)::after {
+    animation: none !important;
+    opacity: 0.95;
+  }
 }
 
 /* Buffer stripes pattern */
@@ -338,6 +440,495 @@ a {
 .booking-summary-card {
   width: 100%;
   box-sizing: border-box;
+}
+
+.booking-summary-badge {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--primary);
+  letter-spacing: 0.02em;
+  margin-bottom: 10px;
+}
+
+.booking-summary-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.booking-summary-thumb {
+  border-radius: 12px;
+  overflow: hidden;
+  height: 140px;
+  width: 100%;
+  flex-shrink: 0;
+  background-color: #f1f5f9;
+}
+
+.booking-summary-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.booking-summary-room-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.booking-summary-room-name {
+  font-size: 1.32rem;
+  font-weight: 900;
+  color: var(--navy);
+  margin: 0;
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.booking-summary-room-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.booking-summary-datetime {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background-color: #f0fdfa;
+  border: 1px solid #99f6e4;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.booking-summary-dt-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.booking-summary-dt-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #0f766e;
+}
+
+.booking-summary-dt-value {
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--navy);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.booking-summary-dt-divider {
+  width: 1px;
+  height: 32px;
+  background-color: #99f6e4;
+}
+
+.booking-summary-meta {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.booking-summary-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.booking-summary-total {
+  margin-top: 12px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background-color: var(--bg-page);
+  border: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.booking-summary-total-label {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.booking-summary-total-amount {
+  font-size: 1.48rem;
+  font-weight: 900;
+  color: var(--primary);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.booking-summary-vat-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  background-color: rgba(15, 118, 110, 0.1);
+  color: var(--primary);
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.booking-mobile-cta-bar {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .booking-form-page-wrapper {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .booking-desktop-submit-btn {
+    display: none !important;
+  }
+
+  .booking-summary-hero {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .booking-summary-thumb {
+    width: 72px;
+    height: 72px;
+    border-radius: 10px;
+  }
+
+  .booking-summary-room-name {
+    font-size: 1.16rem;
+  }
+
+  .booking-summary-datetime {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .booking-summary-dt-value {
+    font-size: 0.86rem;
+  }
+
+  .booking-summary-total {
+    padding: 11px 12px;
+  }
+
+  .booking-summary-total-amount {
+    font-size: 1.38rem;
+  }
+
+  .booking-mobile-cta-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 95;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)) 14px;
+    background-color: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.1);
+    box-sizing: border-box;
+  }
+
+  .booking-mobile-cta-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .booking-mobile-cta-meta {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .booking-mobile-cta-price-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .booking-mobile-cta-label {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .booking-mobile-cta-amount {
+    font-size: 1.24rem;
+    font-weight: 900;
+    color: var(--primary);
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .booking-mobile-cta-btn {
+    width: auto !important;
+    min-width: 146px;
+    height: 46px !important;
+    padding: 0 18px !important;
+    margin: 0 !important;
+    flex-shrink: 0;
+    border-radius: 12px !important;
+    font-size: 0.92rem !important;
+  }
+}
+
+/* Payment Method Selector & In-Place Payment Panels (/confirm) */
+.payment-method-selector {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.payment-method-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 10px;
+  border-radius: 14px;
+  border: 1.5px solid var(--border);
+  background-color: #ffffff;
+  color: var(--navy);
+  cursor: pointer;
+  transition: all 0.16s ease;
+  text-align: center;
+  font-family: inherit;
+}
+
+.payment-method-tab:hover:not(:disabled) {
+  border-color: var(--primary);
+  background-color: #f8fafc;
+}
+
+.payment-method-tab--active {
+  border-color: var(--primary);
+  background-color: #f0fdfa;
+  color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.14);
+}
+
+.payment-method-tab--disabled {
+  background-color: #f1f5f9 !important;
+  border-color: #e2e8f0 !important;
+  color: #94a3b8 !important;
+  cursor: not-allowed !important;
+  opacity: 0.85;
+}
+
+.payment-method-tab-title {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.88rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.payment-method-tab-sub {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.qr-slip-action-zone {
+  width: 100%;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qr-slip-attach-btn {
+  width: 100%;
+  height: 50px;
+  border-radius: 14px;
+  background-color: var(--primary);
+  color: #ffffff;
+  font-size: 0.98rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.24);
+  transition: transform 0.14s ease, background-color 0.15s ease;
+  box-sizing: border-box;
+}
+
+.qr-slip-attach-btn:hover {
+  background-color: #0d625b;
+}
+
+.qr-slip-preview-card {
+  width: 100%;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1.5px dashed var(--primary);
+  background-color: #f0fdfa;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.qr-slip-change-btn {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--primary);
+  background-color: #ffffff;
+  color: var(--primary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.card-payment-panel {
+  background-color: #ffffff;
+  border: 1.5px solid var(--border);
+  border-radius: 20px;
+  padding: 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card-payment-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.card-payment-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background-color: #f0fdfa;
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.card-payment-title {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.card-payment-badge {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: #fef3c7;
+  color: #b45309;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.card-payment-summary-box {
+  padding: 14px;
+  border-radius: 12px;
+  background-color: var(--bg-page);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card-payment-summary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.card-payment-summary-row strong {
+  font-size: 1.18rem;
+  font-weight: 900;
+  color: var(--primary);
+}
+
+.card-payment-summary-note {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.card-payment-notice {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.4;
+}
+
+.card-payment-error {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--danger-light);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: var(--danger);
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.4;
 }
 
 /* Responsive Payment Grid (ConfirmPage) */

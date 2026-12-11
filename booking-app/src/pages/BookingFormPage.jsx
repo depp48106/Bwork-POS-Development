@@ -1,13 +1,30 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
-  User, Users, Phone, Mail, Building, FileText, CheckCircle2,
+  User, Users, Phone, Mail, Building, FileText, CheckCircle2, Calendar, Clock,
   ArrowLeft, ChevronRight, ChevronDown, AlertCircle, ShieldCheck, CheckSquare, Square, MessageSquare, Send, Truck, Sparkles, Minus, Plus
 } from 'lucide-react';
 import StepProgress from '../components/StepProgress';
+import FrostRim from '../components/FrostRim';
 import { API_BASE } from '../apiConfig';
 import { getRoomImageUrl, handleRoomImageError } from '../utils/roomImageHelper';
 import { isStartTimePastBangkok } from '../utils/bangkokTime';
+
+const THAI_MONTHS_SHORT = [
+  'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+];
+
+function formatThaiSummaryDate(isoDate) {
+  if (!isoDate) return '-';
+  const m = String(isoDate).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(isoDate);
+  const beYear = parseInt(m[1], 10) + 543;
+  const monthIdx = parseInt(m[2], 10) - 1;
+  const day = parseInt(m[3], 10);
+  const monthLabel = THAI_MONTHS_SHORT[monthIdx] || m[2];
+  return `${day} ${monthLabel} ${beYear}`;
+}
 
 export default function BookingFormPage() {
   const navigate = useNavigate();
@@ -148,8 +165,10 @@ export default function BookingFormPage() {
             if (draft.taxAddress) setTaxAddress(draft.taxAddress);
             if (draft.taxId) setTaxId(draft.taxId);
             if (draft.taxPhone) setTaxPhone(draft.taxPhone);
-            if (draft.taxDeliveryMethod) setTaxDeliveryMethod(draft.taxDeliveryMethod);
-            if (draft.taxOnlineSubChannel) setTaxOnlineSubChannel(draft.taxOnlineSubChannel);
+            setTaxDeliveryMethod('online');
+            if (draft.taxOnlineSubChannel === 'line' || draft.taxOnlineSubChannel === 'email') {
+              setTaxOnlineSubChannel(draft.taxOnlineSubChannel);
+            }
             if (draft.taxEmail) setTaxEmail(draft.taxEmail);
             if (draft.taxPostalAddress) setTaxPostalAddress(draft.taxPostalAddress);
           }
@@ -617,46 +636,62 @@ export default function BookingFormPage() {
         <span>กลับไปเลือกห้องและเวลา</span>
       </button>
 
-      <div className="booking-form-grid">
+      <div className="booking-form-grid booking-form-page-wrapper">
         {/* LEFT COLUMN (TOP ON MOBILE): STICKY BOOKING SUMMARY CARD */}
-        <div className="booking-card booking-summary-card" style={{ position: 'sticky', top: '80px' }}>
-          <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--primary)', textTransform: 'uppercase', marginBottom: '8px' }}>
-            สรุปรายการจอง
+        <div className="booking-card booking-summary-card" style={{ position: 'sticky', top: '80px', overflow: 'hidden' }}>
+          <FrostRim variant="card" testId="form-summary-frost-rim" />
+          <div className="booking-summary-badge">สรุปรายการจอง</div>
+
+          {/* Room Photo + Prominent Room Name (Horizontal compact on mobile, stacked on desktop) */}
+          <div className="booking-summary-hero">
+            {bookingData.image_url && (
+              <div className="booking-summary-thumb">
+                <img
+                  src={getRoomImageUrl(bookingData.image_url)}
+                  alt={bookingData.room_name}
+                  onError={(e) => handleRoomImageError(e, bookingData.image_url)}
+                />
+              </div>
+            )}
+            <div className="booking-summary-room-info">
+              <h3 className="booking-summary-room-name">
+                {bookingData.room_name}
+              </h3>
+              <div className="booking-summary-room-sub">
+                <span>{bookingData.layout === 'classroom' ? 'Classroom (โต๊ะเรียน)' : 'Standard (ประชุม)'}</span>
+                <span>·</span>
+                <span>สูงสุด {effectiveCapacity} คน</span>
+              </div>
+            </div>
           </div>
 
-          {bookingData.image_url && (
-            <div style={{ borderRadius: '12px', overflow: 'hidden', height: '140px', marginBottom: '12px' }}>
-              <img src={getRoomImageUrl(bookingData.image_url)} alt={bookingData.room_name} onError={(e) => handleRoomImageError(e, bookingData.image_url)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          {/* Highlighted Date & Time Block */}
+          <div className="booking-summary-datetime">
+            <div className="booking-summary-dt-item">
+              <div className="booking-summary-dt-label">
+                <Calendar size={14} />
+                <span>วันที่ใช้งาน</span>
+              </div>
+              <div className="booking-summary-dt-value">
+                {formatThaiSummaryDate(bookingData.date)}
+              </div>
             </div>
-          )}
+            <div className="booking-summary-dt-divider" aria-hidden="true" />
+            <div className="booking-summary-dt-item">
+              <div className="booking-summary-dt-label">
+                <Clock size={14} />
+                <span>เวลา ({bookingData.duration} ชม.)</span>
+              </div>
+              <div className="booking-summary-dt-value">
+                {bookingData.start_time} – {bookingData.end_time} น.
+              </div>
+            </div>
+          </div>
 
-          {/* Prominent Room Name */}
-          <h3 style={{ fontSize: '1.35rem', fontWeight: 900, color: 'var(--navy)', margin: '0 0 8px 0', lineHeight: 1.3 }}>
-            {bookingData.room_name}
-          </h3>
-
-          {/* Ordered Summary: Date -> Time -> Table Layout -> Attendees */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.86rem', color: 'var(--text-muted)', borderTop: '1px solid var(--border)', paddingTop: '12px', marginTop: '8px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-              <span>วัน:</span>
-              <strong style={{ color: 'var(--text-main)' }}>
-                {bookingData.date ? bookingData.date.split('-').reverse().join('/') : '-'}
-              </strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-              <span>เวลา:</span>
-              <strong style={{ color: 'var(--text-main)', textAlign: 'right' }}>
-                {bookingData.start_time} - {bookingData.end_time} น. ({bookingData.duration} ชม.)
-              </strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-              <span>รูปแบบโต๊ะ:</span>
-              <strong style={{ color: 'var(--text-main)', textTransform: 'capitalize' }}>
-                {bookingData.layout === 'classroom' ? 'Classroom (โต๊ะเรียน)' : 'Standard (ประชุม)'} (สูงสุด {effectiveCapacity} คน)
-              </strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <span>จำนวนคน:</span>
+          {/* Compact Secondary Details */}
+          <div className="booking-summary-meta">
+            <div className="booking-summary-meta-row">
+              <span>จำนวนผู้เข้าร่วม</span>
               <strong style={{ color: (!isDirectRoomFlow && isOverCapacity) ? 'var(--danger)' : ((isDirectRoomFlow || attendees) ? 'var(--text-main)' : 'var(--warning)') }}>
                 {isDirectRoomFlow ? `${effectiveCapacity} คน` : (attendees ? `${attendees} คน` : 'ยังไม่ได้ระบุ')}
               </strong>
@@ -682,44 +717,36 @@ export default function BookingFormPage() {
             </div>
           )}
 
-          {/* Separated Net Total Box at the Bottom of Card */}
-          <div style={{
-            marginTop: '16px',
-            padding: '14px',
-            borderRadius: '12px',
-            backgroundColor: 'var(--bg-page)',
-            border: '1.5px solid var(--border)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px'
-          }}>
+          {/* Prominent Net Total Payment Box */}
+          <div className="booking-summary-total">
             {bookingData.discount_amount > 0 && (
               <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                   <span>ค่าบริการห้องประชุม</span>
                   <span>฿{Number(bookingData.subtotal_amount || bookingData.total_amount).toLocaleString()}</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: '#16a34a', fontWeight: 600 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: '#16a34a', fontWeight: 700 }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <Sparkles size={14} /> ส่วนลดจองออนไลน์ {bookingData.discount_value || 5}%
                   </span>
                   <span>-฿{Number(bookingData.discount_amount).toLocaleString()}</span>
                 </div>
-                <div style={{ borderTop: '1px dashed var(--border)', margin: '4px 0' }} />
+                <div style={{ borderTop: '1px dashed var(--border)', margin: '2px 0' }} />
               </>
             )}
             <div style={{
               display: 'flex',
               justifyContent: 'space-between',
-              alignItems: 'center'
+              alignItems: 'center',
+              gap: '8px'
             }}>
               <div>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>ยอดชำระสุทธิ</div>
-                <div style={{ fontSize: '1.35rem', fontWeight: 900, color: 'var(--primary)' }}>
+                <div className="booking-summary-total-label">ยอดชำระสุทธิ</div>
+                <div className="booking-summary-total-amount">
                   ฿{Number(bookingData.total_amount).toLocaleString()}
                 </div>
               </div>
-              <span style={{ fontSize: '0.72rem', fontWeight: 700, backgroundColor: 'rgba(37,99,235,0.1)', color: 'var(--primary)', padding: '2px 8px', borderRadius: '6px' }}>
+              <span className="booking-summary-vat-badge">
                 รวมภาษีแล้ว
               </span>
             </div>
@@ -789,7 +816,7 @@ export default function BookingFormPage() {
             )}
           </div>
 
-          <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <form id="customer-booking-form" onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {/* Full Name */}
             <div>
               <label htmlFor="customer-name" className="form-label">
@@ -823,7 +850,7 @@ export default function BookingFormPage() {
             {/* Phone Number */}
             <div>
               <label htmlFor="customer-phone" className="form-label">
-                เบอร์โทรศัพท์ (สำหรับติดต่อ & ส่ง SMS รหัสผ่าน) <span style={{ color: 'var(--danger)' }}>*</span>
+                เบอร์โทรศัพท์ <span style={{ color: 'var(--danger)' }}>*</span>
               </label>
               <input
                 type="tel"
@@ -1330,171 +1357,139 @@ export default function BookingFormPage() {
                     />
                   </div>
 
-                  {/* 5. Delivery Method Dropdown */}
-                  <div>
-                    <label className="form-label" style={{ fontSize: '0.8rem', marginBottom: '4px' }}>
-                      รูปแบบการจัดส่งใบกำกับภาษี <span style={{ color: 'var(--danger)' }}>*</span>
+                  {/* 5. Tax Invoice Delivery Channel (LINE | Email only) */}
+                  <div style={{
+                    backgroundColor: 'rgba(37, 99, 235, 0.03)',
+                    border: '1px solid var(--border)',
+                    borderRadius: '12px',
+                    padding: '12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px'
+                  }}>
+                    <label className="form-label" style={{ fontSize: '0.8rem', margin: 0, fontWeight: 750 }}>
+                      ช่องทางรับใบกำกับภาษี <span style={{ color: 'var(--danger)' }}>*</span>
                     </label>
-                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                      <select
-                        id="select-tax-delivery-method"
-                        value={taxDeliveryMethod}
-                        onChange={e => {
-                          setTaxDeliveryMethod(e.target.value);
-                          if (error && (error.includes('จดหมาย') || error.includes('อีเมล'))) setError('');
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+                      <button
+                        type="button"
+                        id="btn-tax-subchannel-line"
+                        onClick={() => {
+                          setTaxDeliveryMethod('online');
+                          setTaxOnlineSubChannel('line');
+                          if (error && error.includes('อีเมลสำหรับรับใบกำกับภาษี')) setError('');
                         }}
-                        className="form-input custom-select-input"
                         style={{
-                          height: '46px',
-                          fontFamily: "'Prompt', sans-serif",
-                          fontWeight: 700,
+                          padding: '9px 10px',
+                          minHeight: '42px',
+                          borderRadius: '9px',
+                          border: taxOnlineSubChannel === 'line' ? '1.5px solid var(--primary)' : '1px solid var(--border)',
+                          backgroundColor: taxOnlineSubChannel === 'line' ? 'rgba(37,99,235,0.09)' : '#ffffff',
+                          color: taxOnlineSubChannel === 'line' ? 'var(--primary)' : 'var(--text-main)',
+                          fontWeight: taxOnlineSubChannel === 'line' ? 800 : 600,
+                          fontSize: '0.82rem',
                           cursor: 'pointer',
-                          paddingRight: '36px',
-                          appearance: 'none',
-                          WebkitAppearance: 'none',
-                          MozAppearance: 'none'
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                          transition: 'all 0.15s ease'
                         }}
                       >
-                        <option value="online" style={{ fontFamily: "'Prompt', sans-serif" }}>จัดส่งออนไลน์ (LINE หรืออีเมล)</option>
-                        <option value="postal" style={{ fontFamily: "'Prompt', sans-serif" }}>จัดส่งทางจดหมาย (ไปรษณีย์ / เอกสารตัวจริง)</option>
-                      </select>
-                      <ChevronDown size={15} style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                        <MessageSquare size={15} />
+                        <span>LINE</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-tax-subchannel-email"
+                        onClick={() => {
+                          setTaxDeliveryMethod('online');
+                          setTaxOnlineSubChannel('email');
+                        }}
+                        style={{
+                          padding: '9px 10px',
+                          minHeight: '42px',
+                          borderRadius: '9px',
+                          border: taxOnlineSubChannel === 'email' ? '1.5px solid var(--primary)' : '1px solid var(--border)',
+                          backgroundColor: taxOnlineSubChannel === 'email' ? 'rgba(37,99,235,0.09)' : '#ffffff',
+                          color: taxOnlineSubChannel === 'email' ? 'var(--primary)' : 'var(--text-main)',
+                          fontWeight: taxOnlineSubChannel === 'email' ? 800 : 600,
+                          fontSize: '0.82rem',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        <Mail size={15} />
+                        <span>อีเมล</span>
+                      </button>
                     </div>
-                  </div>
 
-                  {/* 5.1 Online Sub-Channels (Appears ONLY if 'online' is selected) */}
-                  {taxDeliveryMethod === 'online' && (
-                    <div style={{
-                      backgroundColor: 'rgba(37, 99, 235, 0.03)',
-                      border: '1px solid var(--border)',
-                      borderRadius: '12px',
-                      padding: '12px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '10px'
-                    }}>
-                      <label className="form-label" style={{ fontSize: '0.8rem', margin: 0, fontWeight: 750 }}>
-                        ช่องทางรับเอกสารออนไลน์ <span style={{ color: 'var(--danger)' }}>*</span>
-                      </label>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                        <button
-                          type="button"
-                          id="btn-tax-subchannel-line"
-                          onClick={() => {
-                            setTaxOnlineSubChannel('line');
-                            if (error && error.includes('อีเมลสำหรับรับใบกำกับภาษี')) setError('');
-                          }}
-                          style={{
-                            padding: '9px 10px',
-                            minHeight: '42px',
-                            borderRadius: '9px',
-                            border: taxOnlineSubChannel === 'line' ? '1.5px solid var(--primary)' : '1px solid var(--border)',
-                            backgroundColor: taxOnlineSubChannel === 'line' ? 'rgba(37,99,235,0.09)' : '#ffffff',
-                            color: taxOnlineSubChannel === 'line' ? 'var(--primary)' : 'var(--text-main)',
-                            fontWeight: taxOnlineSubChannel === 'line' ? 800 : 600,
-                            fontSize: '0.82rem',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '6px',
-                            transition: 'all 0.15s ease'
-                          }}
-                        >
-                          <MessageSquare size={15} />
-                          <span>LINE</span>
-                        </button>
-                        <button
-                          type="button"
-                          id="btn-tax-subchannel-email"
-                          onClick={() => {
-                            setTaxOnlineSubChannel('email');
-                          }}
-                          style={{
-                            padding: '9px 10px',
-                            minHeight: '42px',
-                            borderRadius: '9px',
-                            border: taxOnlineSubChannel === 'email' ? '1.5px solid var(--primary)' : '1px solid var(--border)',
-                            backgroundColor: taxOnlineSubChannel === 'email' ? 'rgba(37,99,235,0.09)' : '#ffffff',
-                            color: taxOnlineSubChannel === 'email' ? 'var(--primary)' : 'var(--text-main)',
-                            fontWeight: taxOnlineSubChannel === 'email' ? 800 : 600,
-                            fontSize: '0.82rem',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '6px',
-                            transition: 'all 0.15s ease'
-                          }}
-                        >
-                          <Mail size={15} />
-                          <span>อีเมล</span>
-                        </button>
+                    {taxOnlineSubChannel === 'line' && (
+                      <div style={{
+                        fontSize: '0.76rem',
+                        color: 'var(--text-muted)',
+                        lineHeight: 1.4,
+                        padding: '6px 8px',
+                        backgroundColor: '#ffffff',
+                        borderRadius: '8px',
+                        border: '1px solid #f1f5f9'
+                      }}>
+                        ระบบจะจัดส่งใบกำกับภาษีให้ท่านผ่านทาง LINE Official Account เมื่อการให้บริการเสร็จสิ้น
                       </div>
+                    )}
 
-                      {taxOnlineSubChannel === 'line' && (
-                        <div style={{
-                          fontSize: '0.76rem',
-                          color: 'var(--text-muted)',
-                          lineHeight: 1.4,
-                          padding: '6px 8px',
-                          backgroundColor: '#ffffff',
-                          borderRadius: '8px',
-                          border: '1px solid #f1f5f9'
-                        }}>
-                          ระบบจะจัดส่งใบกำกับภาษีให้ท่านผ่านทาง LINE Official Account เมื่อการให้บริการเสร็จสิ้น
+                    {taxOnlineSubChannel === 'email' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                          <label className="form-label" style={{ fontSize: '0.78rem', margin: 0, fontWeight: 750 }}>
+                            อีเมลสำหรับรับใบกำกับภาษี <span style={{ color: 'var(--danger)' }}>*</span>
+                          </label>
+                          {email && email.trim() && (
+                            <button
+                              type="button"
+                              id="btn-use-booking-email"
+                              onClick={() => {
+                                setTaxEmail(email.trim());
+                                if (error && error.includes('อีเมล')) setError('');
+                              }}
+                              style={{
+                                padding: '3px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--primary)',
+                                backgroundColor: '#ffffff',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                color: 'var(--primary)',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '3px'
+                              }}
+                            >
+                              ใช้อีเมลเดียวกับผู้จอง
+                            </button>
+                          )}
                         </div>
-                      )}
-
-                      {taxOnlineSubChannel === 'email' && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
-                            <label className="form-label" style={{ fontSize: '0.78rem', margin: 0, fontWeight: 750 }}>
-                              อีเมลสำหรับรับใบกำกับภาษี <span style={{ color: 'var(--danger)' }}>*</span>
-                            </label>
-                            {email && email.trim() && (
-                              <button
-                                type="button"
-                                id="btn-use-booking-email"
-                                onClick={() => {
-                                  setTaxEmail(email.trim());
-                                  if (error && error.includes('อีเมล')) setError('');
-                                }}
-                                style={{
-                                  padding: '3px 8px',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--primary)',
-                                  backgroundColor: '#ffffff',
-                                  fontSize: '0.72rem',
-                                  fontWeight: 700,
-                                  color: 'var(--primary)',
-                                  cursor: 'pointer',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '3px'
-                                }}
-                              >
-                                ใช้อีเมลเดียวกับผู้จอง
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="email"
-                            id="input-tax-email"
-                            required={needTaxInvoice && taxDeliveryMethod === 'online' && taxOnlineSubChannel === 'email'}
-                            placeholder="เช่น billing@company.com"
-                            value={taxEmail}
-                            onChange={e => {
-                              setTaxEmail(e.target.value);
-                              if (error && error.includes('อีเมล')) setError('');
-                            }}
-                            className="form-input"
-                            style={{ height: '44px' }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
+                        <input
+                          type="email"
+                          id="input-tax-email"
+                          required={needTaxInvoice && taxOnlineSubChannel === 'email'}
+                          placeholder="เช่น billing@company.com"
+                          value={taxEmail}
+                          onChange={e => {
+                            setTaxEmail(e.target.value);
+                            if (error && error.includes('อีเมล')) setError('');
+                          }}
+                          className="form-input"
+                          style={{ height: '44px' }}
+                        />
+                      </div>
+                    )}
+                  </div>
 
                   {/* 6. Postal Delivery Address (Appears ONLY if 'postal' is selected) */}
                   {taxDeliveryMethod === 'postal' && (
@@ -1619,18 +1614,42 @@ export default function BookingFormPage() {
             <button
               type="submit"
               disabled={loading}
-              className="btn-primary"
+              className="btn-primary booking-desktop-submit-btn"
               style={{ marginTop: '8px' }}
             >
               <span>
                 {loading
                   ? 'กำลังบันทึกข้อมูล...'
-                  : 'ถัดไป: ไปยังหน้าชำระเงิน (Next to Payment)'}
+                  : 'ดำเนินการต่อ: ไปยังหน้าชำระเงิน'}
               </span>
               {!loading && <ChevronRight size={20} />}
             </button>
           </form>
         </div>
+      </div>
+
+      {/* MOBILE STICKY BOTTOM ACTION BAR (<= 768px) */}
+      <div className="booking-mobile-cta-bar" role="region" aria-label="สรุปยอดชำระและดำเนินการต่อ">
+        <div className="booking-mobile-cta-summary">
+          <div className="booking-mobile-cta-meta">
+            {bookingData.room_name} · {bookingData.start_time}–{bookingData.end_time} น.
+          </div>
+          <div className="booking-mobile-cta-price-row">
+            <span className="booking-mobile-cta-label">ยอดชำระ</span>
+            <strong className="booking-mobile-cta-amount">
+              ฿{Number(bookingData.total_amount).toLocaleString()}
+            </strong>
+          </div>
+        </div>
+        <button
+          type="submit"
+          form="customer-booking-form"
+          disabled={loading}
+          className="btn-primary booking-mobile-cta-btn"
+        >
+          <span>{loading ? 'กำลังบันทึก...' : 'ดำเนินการต่อ'}</span>
+          {!loading && <ChevronRight size={18} />}
+        </button>
       </div>
     </div>
   );

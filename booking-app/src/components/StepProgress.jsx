@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Check } from 'lucide-react';
+import FrostRim from './FrostRim';
 
 const STEPS = [
   { step: 1, label: 'เลือกห้องและเวลา', path: '/' },
@@ -20,6 +21,8 @@ export default function StepProgress({ currentStep }) {
 
   return (
     <div className="step-progress-container" style={{
+      position: 'relative',
+      overflow: 'hidden',
       backgroundColor: '#ffffff',
       border: '1px solid var(--border)',
       borderRadius: 'var(--radius-lg)',
@@ -27,6 +30,7 @@ export default function StepProgress({ currentStep }) {
       marginBottom: '24px',
       boxShadow: 'var(--shadow-sm)'
     }}>
+      <FrostRim variant="bar" testId="step-progress-frost-rim" />
       <div style={{
         display: 'flex',
         alignItems: 'center',
@@ -61,6 +65,7 @@ export default function StepProgress({ currentStep }) {
           return (
             <div
               key={item.step}
+              data-testid={isActive ? `active-step-item-${item.step}` : undefined}
               onClick={() => isClickable && handleStepClick(item)}
               style={{
                 display: 'flex',
@@ -84,10 +89,10 @@ export default function StepProgress({ currentStep }) {
                   justifyContent: 'center',
                   fontWeight: 800,
                   fontSize: '0.9rem',
-                  backgroundColor: isActive ? 'var(--primary)' : isCompleted ? '#10b981' : '#ffffff',
+                  backgroundColor: isActive ? '#102A43' : isCompleted ? '#10b981' : '#ffffff',
                   color: (isActive || isCompleted) ? '#ffffff' : '#94a3b8',
-                  border: isActive ? '3px solid #99f6e4' : isCompleted ? '2px solid #10b981' : '2px solid #cbd5e1',
-                  boxShadow: isActive ? '0 0 12px rgba(15, 118, 110, 0.4)' : 'none',
+                  border: isActive ? '3px solid #BAE6FD' : isCompleted ? '2px solid #10b981' : '2px solid #cbd5e1',
+                  boxShadow: isActive ? '0 0 12px rgba(125, 211, 252, 0.55)' : 'none',
                   transition: 'all 0.25s ease'
                 }}
               >
@@ -100,7 +105,7 @@ export default function StepProgress({ currentStep }) {
                 style={{
                   fontSize: '0.78rem',
                   fontWeight: isActive ? 800 : isCompleted ? 700 : 500,
-                  color: isActive ? 'var(--primary)' : isCompleted ? '#0f172a' : '#94a3b8',
+                  color: isActive ? '#102A43' : isCompleted ? '#0f172a' : '#94a3b8',
                   whiteSpace: 'nowrap',
                   transition: 'color 0.2s ease'
                 }}
